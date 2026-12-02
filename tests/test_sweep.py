@@ -205,3 +205,64 @@ class TestWetSolidus:
         loaded = load_sweep(str(f))
         assert loaded['solidus_H2O_melt_wt_pct'] == pytest.approx(0.5)
         assert loaded['solidus_method'] == 'hirschmann'
+
+
+class TestPerMethodViscosity:
+    """viscous_method may be a {anelastic_method: viscous_method} mapping."""
+
+    @staticmethod
+    def _params(viscous_method):
+        from vbrcpy.vbr.generate_sweep import SweepParams
+        return SweepParams(
+            T=np.array([1200.0, 1400.0]),
+            phi=np.array([0.0, 0.01]),
+            gs=np.array([1000.0, 5000.0]),
+            z_min=100.0, z_max=150.0, n_z=2, n_freq=3,
+            anelastic_methods=['xfit_premelt', 'eburgers_psp'],
+            viscous_method=viscous_method,
+            density_model='constant', rho=3300.0,
+        )
+
+    def test_mapping_matches_single_method_sweeps(self):
+        from vbrcpy.vbr.generate_sweep import generate_parameter_sweep
+        hk = generate_parameter_sweep(self._params('HK2003'), verbose=False)
+        yt = generate_parameter_sweep(self._params('xfit_premelt'), verbose=False)
+        mixed = generate_parameter_sweep(
+            self._params({'xfit_premelt': 'xfit_premelt', 'eburgers_psp': 'HK2003'}),
+            verbose=False)
+
+        np.testing.assert_array_equal(
+            mixed['Box']['xfit_premelt']['meanEta'], yt['Box']['xfit_premelt']['meanEta'])
+        np.testing.assert_array_equal(
+            mixed['Box']['eburgers_psp']['meanEta'], hk['Box']['eburgers_psp']['meanEta'])
+        assert not np.allclose(hk['Box']['eburgers_psp']['meanEta'],
+                               yt['Box']['eburgers_psp']['meanEta'])
+        # Q / Vs are independent of the stored-viscosity choice
+        for m in ('xfit_premelt', 'eburgers_psp'):
+            for k in ('meanVs', 'meanQ'):
+                np.testing.assert_array_equal(mixed['Box'][m][k], hk['Box'][m][k])
+        assert mixed['viscous_methods'] == {
+            'xfit_premelt': 'xfit_premelt', 'eburgers_psp': 'HK2003'}
+
+    def test_resolve_viscous_methods(self):
+        from vbrcpy.vbr.generate_sweep import resolve_viscous_methods
+        methods = ['xfit_premelt', 'eburgers_psp']
+        assert resolve_viscous_methods('xfit_premelt', methods) == {
+            'xfit_premelt': 'xfit_premelt', 'eburgers_psp': 'xfit_premelt'}
+        assert resolve_viscous_methods({'xfit_premelt': 'xfit_premelt'}, methods) == {
+            'xfit_premelt': 'xfit_premelt', 'eburgers_psp': 'HK2003'}
+        with pytest.raises(ValueError):
+            resolve_viscous_methods({'andrade_psp': 'HK2003'}, methods)
+        with pytest.raises(ValueError):
+            resolve_viscous_methods('HZK2011', methods)
+        with pytest.raises(ValueError):
+            resolve_viscous_methods(['HK2003'], methods)
+
+    def test_npz_roundtrip(self, tmp_path):
+        from vbrcpy.vbr.generate_sweep import (
+            generate_parameter_sweep, save_sweep, load_sweep)
+        mapping = {'xfit_premelt': 'xfit_premelt', 'eburgers_psp': 'HK2003'}
+        sweep = generate_parameter_sweep(self._params(mapping), verbose=False)
+        f = tmp_path / 'mixed.npz'
+        save_sweep(sweep, str(f), verbose=False)
+        assert load_sweep(str(f))['viscous_methods'] == mapping

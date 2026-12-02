@@ -486,6 +486,10 @@ elastic_method: anharmonic
 # Viscous method for stored viscosity:
 # 'HK2003' (Hirth & Kohlstedt 2003 composite) or 'xfit_premelt' (Yamauchi & Takei 2016)
 viscous_method: HK2003
+# ... or one per anelastic method (methods not listed get HK2003):
+# viscous_method:
+#   xfit_premelt: xfit_premelt
+#   eburgers_psp: HK2003
 
 # Density model: 'constant' (uniform rho), 'prem', 'prem_nocrust',
 # 'stw105', 'stw105_nocrust', or 'custom' (requires density_file)
@@ -588,6 +592,14 @@ print(f"Eta (xfit_premelt): {results.viscous['xfit_premelt']['eta']} Pa·s")
 **Viscous Methods:**
 - `HK2003`: Hirth & Kohlstedt (2003) composite rheology (diffusion, dislocation, GBS)
 - `xfit_premelt`: Near-solidus viscosity (Yamauchi & Takei 2016)
+
+`viscous_method` sets which flow law fills each anelastic method's stored
+viscosity (`meanEta`) and so the viscosity posterior. It does not change Q or Vs.
+eburgers_psp and andrade_psp use their own built-in Maxwell-time scaling, and
+xfit_premelt Q always uses the YT2016 viscosity. A single string applies to every
+anelastic method. A mapping chooses one per method, e.g.
+`{xfit_premelt: xfit_premelt, eburgers_psp: HK2003}`. The mapping used is saved
+in the sweep `.npz` as `Box_<method>_viscous_method`.
 
 ### Solidus Calculations
 

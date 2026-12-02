@@ -80,6 +80,11 @@ sweep_generation:
   # 'HK2003' (Hirth & Kohlstedt 2003, default) or 'xfit_premelt' (YT2016).
   # Note: xfit_premelt Q always uses its own viscosity internally.
   # viscous_method: HK2003
+  #
+  # Or choose one per anelastic method (methods not listed get HK2003):
+  # viscous_method:
+  #   xfit_premelt: xfit_premelt
+  #   eburgers_psp: HK2003
 
   # --------------------------------------------------------------------------
   # Output directory & file

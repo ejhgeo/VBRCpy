@@ -12,7 +12,7 @@ import numpy as np
 from scipy.io import savemat
 from scipy.interpolate import interp1d
 from scipy.integrate import cumulative_trapezoid
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple, Union
 from dataclasses import dataclass, field
 from pathlib import Path
 import time
@@ -92,12 +92,14 @@ class SweepParams:
         Water content in ppm (default: 0)
     anelastic_methods : list of str
         Anelastic methods to calculate (default: all available)
-    viscous_method : str
-        Viscous flow law for stored viscosity: 'HK2003' (Hirth & Kohlstedt
-        2003, diffusion+dislocation+GBS) or 'xfit_premelt' (Yamauchi & Takei
-        2016 diffusion creep).  Default: 'HK2003'.  Note: the xfit_premelt
-        *anelastic* Q calculation always uses its own viscosity internally
-        regardless of this setting.
+    viscous_method : str or dict
+        Viscous flow law for stored viscosity (``meanEta``): 'HK2003' (Hirth &
+        Kohlstedt 2003, diffusion+dislocation+GBS) or 'xfit_premelt' (Yamauchi
+        & Takei 2016 diffusion creep).  A single string applies to every
+        anelastic method; a dict ``{anelastic_method: viscous_method}`` picks
+        one per method (methods not listed get 'HK2003').  Default: 'HK2003'.
+        Note: the xfit_premelt *anelastic* Q calculation always uses its own
+        viscosity internally regardless of this setting.
     eburgers_method : str
         eBurgers calculation method: 'PointWise' or 'FastBurger' (default: 'PointWise')
     gs_type : str
@@ -145,7 +147,8 @@ class SweepParams:
     anelastic_methods: List[str] = field(default_factory=lambda: [
         'eburgers_psp', 'andrade_psp', 'xfit_mxw', 'xfit_premelt'
     ])
-    viscous_method: str = 'HK2003'  # Options: 'HK2003', 'xfit_premelt'
+    # 'HK2003' / 'xfit_premelt', or {anelastic_method: viscous_method}
+    viscous_method: Union[str, Dict[str, str]] = 'HK2003'
     eburgers_method: str = 'FastBurger'
     # xfit_premelt melt effect mode:
     # 0 = YT2016 (poroelastic via external anh_poro only, default)
@@ -176,6 +179,8 @@ class SweepParams:
     
     def __post_init__(self):
         """Convert to numpy arrays and resolve output_dir inheritance."""
+        # Validate viscous_method early (raise on bad input)
+        resolve_viscous_methods(self.viscous_method, self.anelastic_methods)
         self.T = np.atleast_1d(self.T).astype(float)
         self.phi = np.atleast_1d(self.phi).astype(float)
         self.gs = np.atleast_1d(self.gs).astype(float)
@@ -261,6 +266,8 @@ def generate_parameter_sweep(
         print(f"Depth range: {params.z_min:.0f} to {params.z_max:.0f} km ({params.n_z} points)")
         print(f"Period range: {params.per_bw_min:.0f} to {params.per_bw_max:.0f} s")
         print(f"Methods: {', '.join(params.anelastic_methods)}")
+        _vm = resolve_viscous_methods(params.viscous_method, params.anelastic_methods)
+        print("Stored viscosity: " + ", ".join(f"{a} -> {v}" for a, v in _vm.items()))
         if 'xfit_premelt' in params.anelastic_methods:
             melt_mode = 'YT2024 (direct melt effects)' if params.include_direct_melt_effect else 'YT2016 (default)'
             print(f"  xfit_premelt melt mode: {melt_mode}")
@@ -330,6 +337,9 @@ def generate_parameter_sweep(
     
     T_K = T_grid + C2K  # Convert to Kelvin
     
+    # Viscous method used for each anelastic method's stored viscosity
+    visc_map = resolve_viscous_methods(params.viscous_method, params.anelastic_methods)
+
     # Loop over pressure/depth
     start_time = time.time()
     
@@ -378,10 +388,10 @@ def generate_parameter_sweep(
         else:
             elastic_methods = [base_elastic]
         
-        # Build viscous methods list: always include the user's chosen method,
-        # plus xfit_premelt if its anelastic method is requested (it needs its
-        # own viscosity internally for Q calculation).
-        viscous_methods_list = [params.viscous_method]
+        # Build viscous methods list: every viscous method used for stored
+        # viscosity, plus xfit_premelt if its anelastic method is requested
+        # (it needs its own viscosity internally for Q calculation).
+        viscous_methods_list = list(dict.fromkeys(visc_map.values()))
         if 'xfit_premelt' in params.anelastic_methods and 'xfit_premelt' not in viscous_methods_list:
             viscous_methods_list.append('xfit_premelt')
 
@@ -410,24 +420,18 @@ def generate_parameter_sweep(
         vbr.run()
         
         # Extract mean Vs, Q, and viscosity for each method.
-        # Stored viscosity uses the user's chosen viscous_method for all
-        # anelastic methods.  (xfit_premelt Q always uses its own viscosity
-        # internally regardless of this setting.)
-        vm = params.viscous_method
-        if vm == 'HK2003' and 'HK2003' in vbr.output.get('viscous', {}):
-            eta_store = vbr.output['viscous']['HK2003']['eta_total']
-        elif vm == 'xfit_premelt' and 'xfit_premelt' in vbr.output.get('viscous', {}):
-            eta_store = vbr.output['viscous']['xfit_premelt']['diff']['eta']
-        else:
-            # Fallback: try HK2003, then xfit_premelt
-            if 'HK2003' in vbr.output.get('viscous', {}):
-                eta_store = vbr.output['viscous']['HK2003']['eta_total']
-            elif 'xfit_premelt' in vbr.output.get('viscous', {}):
-                eta_store = vbr.output['viscous']['xfit_premelt']['diff']['eta']
-            else:
-                eta_store = None
+        # Stored viscosity for each anelastic method comes from its entry in
+        # visc_map.  (xfit_premelt Q always uses its own viscosity internally
+        # regardless of this setting.)
+        visc_out = vbr.output.get('viscous', {})
+        eta_by_visc = {}
+        if 'HK2003' in visc_out:
+            eta_by_visc['HK2003'] = visc_out['HK2003']['eta_total']
+        if 'xfit_premelt' in visc_out:
+            eta_by_visc['xfit_premelt'] = visc_out['xfit_premelt']['diff']['eta']
 
         for method in params.anelastic_methods:
+            eta_store = eta_by_visc.get(visc_map[method])
             if method in vbr.output['anelastic']:
                 result = vbr.output['anelastic'][method]
                 # V has shape (nT, nphi, ngs, nfreq) - average over frequency
@@ -438,7 +442,7 @@ def generate_parameter_sweep(
                 Box[method]['meanVs'][:, :, :, i_P] = np.mean(V, axis=-1)
                 Box[method]['meanQ'][:, :, :, i_P] = np.mean(Q, axis=-1)
                 
-                # Viscosity (Pa·s) — same viscous model for all methods
+                # Viscosity (Pa·s) from this method's viscous model
                 if eta_store is not None:
                     Box[method]['meanEta'][:, :, :, i_P] = eta_store
         
@@ -473,6 +477,7 @@ def generate_parameter_sweep(
         },
         'solidus_method': params.solidus_method,
         'solidus_H2O_melt_wt_pct': params.solidus_H2O_melt_wt_pct,
+        'viscous_methods': visc_map,
     }
 
     return sweep
@@ -596,6 +601,9 @@ def _save_sweep_npz(sweep: Dict[str, Any], filename: str, verbose: bool = True) 
     for key in ('solidus_method', 'solidus_H2O_melt_wt_pct'):
         if key in sweep:
             save_dict[key] = np.array(sweep[key])
+    if 'viscous_methods' in sweep:
+        for method, vm in sweep['viscous_methods'].items():
+            save_dict[f'Box_{method}_viscous_method'] = np.array(vm)
 
     # Add Box data with method names as keys
     for method, data in sweep['Box'].items():
@@ -775,9 +783,58 @@ def _load_sweep_npz(filename: str) -> Dict[str, Any]:
         eta_key = f'Box_{method}_meanEta'
         if eta_key in data:
             box[method]['meanEta'] = data[eta_key]
+        vm_key = f'Box_{method}_viscous_method'
+        if vm_key in data:
+            sweep.setdefault('viscous_methods', {})[method] = str(data[vm_key])
 
     sweep['Box'] = box
     return sweep
+
+
+VISCOUS_METHODS = ('HK2003', 'xfit_premelt')
+
+
+def resolve_viscous_methods(
+    viscous_method: Union[str, Dict[str, str]],
+    anelastic_methods: List[str],
+) -> Dict[str, str]:
+    """Map each anelastic method to the viscous method for its stored eta.
+
+    Parameters
+    ----------
+    viscous_method : str or dict
+        A single viscous method name applied to every anelastic method, or a
+        dict ``{anelastic_method: viscous_method}``.  Anelastic methods missing
+        from the dict default to 'HK2003'.
+    anelastic_methods : list of str
+        Anelastic methods in the sweep.
+
+    Returns
+    -------
+    dict
+        ``{anelastic_method: viscous_method}`` for every anelastic method.
+    """
+    if isinstance(viscous_method, str):
+        visc_map = {m: viscous_method for m in anelastic_methods}
+    elif isinstance(viscous_method, dict):
+        unknown = sorted(set(viscous_method) - set(anelastic_methods))
+        if unknown:
+            raise ValueError(
+                f"viscous_method keys {unknown} are not in anelastic_methods "
+                f"{list(anelastic_methods)}."
+            )
+        visc_map = {m: viscous_method.get(m, 'HK2003') for m in anelastic_methods}
+    else:
+        raise ValueError(
+            "viscous_method must be a string or a mapping "
+            "{anelastic_method: viscous_method}."
+        )
+    bad = sorted({v for v in visc_map.values() if v not in VISCOUS_METHODS})
+    if bad:
+        raise ValueError(
+            f"Unknown viscous method(s) {bad}; options: {list(VISCOUS_METHODS)}."
+        )
+    return visc_map
 
 
 def _parse_solidus_water(sw_cfg) -> float:
@@ -879,6 +936,10 @@ def load_sweep_params_from_yaml(config_file: str) -> SweepParams:
       # 'HK2003' (Hirth & Kohlstedt 2003, default) or 'xfit_premelt' (YT2016)
       # Note: xfit_premelt Q always uses its own viscosity internally.
       viscous_method: HK2003
+      # ... or one per anelastic method (unlisted methods get HK2003):
+      # viscous_method:
+      #   xfit_premelt: xfit_premelt
+      #   eburgers_psp: HK2003
       eburgers_method: FastBurger  # or 'PointWise'
       # xfit_premelt direct melt effect (Yamauchi & Takei 2024):
       #   0 = YT2016 mode (poroelastic effect via external anh_poro only, default)
