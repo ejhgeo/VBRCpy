@@ -1135,7 +1135,9 @@ class VBR:
         # Calculate viscosity if not done
         if 'xfit_premelt' not in self.output['viscous']:
             self.viscous_methods.append('xfit_premelt')
-            self.input['viscous']['xfit_premelt'] = Params_Viscous('xfit_premelt')
+            # Keep any user-modified parameters already in self.input
+            if 'xfit_premelt' not in self.input['viscous']:
+                self.input['viscous']['xfit_premelt'] = Params_Viscous('xfit_premelt')
             self._visc_xfit_premelt()
         
         eta_diff = self.output['viscous']['xfit_premelt']['diff']['eta']

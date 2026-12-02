@@ -150,6 +150,30 @@ sweep_generation:
   # reference_model: stw105_nocrust
 
   # --------------------------------------------------------------------------
+  # Per-method parameter overrides (optional)
+  # --------------------------------------------------------------------------
+  # Override any parameter a method defines in vbrcpy/vbr/params.py, using the
+  # name it has there (names differ between methods: activation volume is 'V'
+  # for xfit_premelt/HK2003 but 'Vstar' for eburgers_psp/andrade_psp).
+  # Nested groups (HK2003 'diff'/'disl'/'gbs', eburgers 'bg_only'/'bg_peak')
+  # are merged key by key.  Unknown keys raise an error listing the valid
+  # ones.  Overrides are printed in the sweep log and saved in the .npz.
+  # Notes:
+  #   - xfit_premelt Q uses the xfit_premelt viscosity, so viscous overrides
+  #     there change Q/Vs as well as the stored viscosity.
+  #   - HK2003 wet constants are separate keys (V_wet, E_wet, ...), used where
+  #     Ch2o >= 50.  GBS uses *_lt1250 / *_gt1250 keys.
+  #   - eburgers_psp uses 'bg_only' unless eBurgerFit is set to 'bg_peak'.
+  # method_params:
+  #   viscous:
+  #     xfit_premelt: {V: 5.0e-6, H: 440.0e3, m: 3, B: 1.0}
+  #     HK2003:
+  #       diff: {V: 6.0e-6, E: 375.0e3}
+  #   anelastic:
+  #     eburgers_psp:
+  #       bg_only: {Vstar: 6.0e-6, E: 303.0e3}
+
+  # --------------------------------------------------------------------------
   # Other parameters (optional)
   # --------------------------------------------------------------------------
   sig_MPa: 0.1             # differential stress [MPa]

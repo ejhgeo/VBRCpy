@@ -601,6 +601,41 @@ anelastic method. A mapping chooses one per method, e.g.
 `{xfit_premelt: xfit_premelt, eburgers_psp: HK2003}`. The mapping used is saved
 in the sweep `.npz` as `Box_<method>_viscous_method`.
 
+### Per-method parameter overrides
+
+Any parameter a method defines in `vbrcpy/vbr/params.py` can be overridden for
+one sweep through `method_params` in `sweep_generation`. Use the name the
+parameter has in that method's defaults:
+
+```yaml
+sweep_generation:
+  method_params:
+    viscous:
+      xfit_premelt: {V: 5.0e-6, H: 440.0e3}   # YT2016 activation volume / energy
+      HK2003:
+        diff: {V: 6.0e-6}                      # nested groups merge key by key
+    anelastic:
+      eburgers_psp:
+        bg_only: {Vstar: 6.0e-6}
+```
+
+| | xfit_premelt (viscous) | eburgers_psp | andrade_psp | HK2003 |
+|---|---|---|---|---|
+| Activation energy | `H` | `bg_only.E` | `E` | `diff.E`, `disl.E` |
+| Activation volume | `V` | `bg_only.Vstar` | `Vstar` | `diff.V`, `disl.V` |
+| Grain-size exponent | `m` | `bg_only.m_v` | `m` | `diff.p` |
+
+- An unknown key raises an error listing the valid ones.
+- A key that another sweep option already controls is rejected, with a pointer
+  to that option. Examples are `include_direct_melt_effect`, `solidus_method`
+  and the eburgers `method`.
+- Overrides are printed in the sweep log and saved in the `.npz`
+  (`method_params_json`). They are inside `sweep_generation`, so changing them
+  regenerates the sweep.
+- xfit_premelt Q uses the xfit_premelt viscosity, so viscous overrides there
+  change Q and Vs too. eburgers_psp and andrade_psp Q use their own anelastic
+  `E`/`Vstar`, so HK2003 overrides only change the stored viscosity.
+
 ### Solidus Calculations
 
 Configurable via `solidus_method` in the sweep config:

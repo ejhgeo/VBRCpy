@@ -266,3 +266,95 @@ class TestPerMethodViscosity:
         f = tmp_path / 'mixed.npz'
         save_sweep(sweep, str(f), verbose=False)
         assert load_sweep(str(f))['viscous_methods'] == mapping
+
+
+class TestMethodParams:
+    """method_params overrides per-method parameters from params.py."""
+
+    @staticmethod
+    def _params(**kw):
+        from vbrcpy.vbr.generate_sweep import SweepParams
+        kw.setdefault('anelastic_methods', ['xfit_premelt', 'eburgers_psp'])
+        kw.setdefault('viscous_method', {'xfit_premelt': 'xfit_premelt',
+                                         'eburgers_psp': 'HK2003'})
+        return SweepParams(
+            T=np.array([1200.0, 1400.0]),
+            phi=np.array([0.0, 0.01]),
+            gs=np.array([1000.0, 5000.0]),
+            z_min=100.0, z_max=200.0, n_z=2, n_freq=3,
+            density_model='constant', rho=3300.0,
+            **kw,
+        )
+
+    def test_no_overrides_is_unchanged(self):
+        from vbrcpy.vbr.generate_sweep import generate_parameter_sweep
+        a = generate_parameter_sweep(self._params(), verbose=False)
+        b = generate_parameter_sweep(self._params(method_params={}), verbose=False)
+        for m in a['Box']:
+            for k in ('meanVs', 'meanQ', 'meanEta'):
+                np.testing.assert_array_equal(a['Box'][m][k], b['Box'][m][k])
+
+    def test_xfit_premelt_V_changes_eta_and_Q(self):
+        """xfit_premelt Q must use the overridden viscosity, not the defaults."""
+        from vbrcpy.vbr.generate_sweep import generate_parameter_sweep
+        dry = generate_parameter_sweep(self._params(), verbose=False)
+        mod = generate_parameter_sweep(
+            self._params(method_params={'viscous': {'xfit_premelt': {'V': 2.0e-6}}}),
+            verbose=False)
+        xd, xm = dry['Box']['xfit_premelt'], mod['Box']['xfit_premelt']
+        # Smaller V* -> lower viscosity -> lower Q at depth
+        assert np.all(xm['meanEta'] <= xd['meanEta'])
+        assert not np.allclose(xm['meanEta'], xd['meanEta'])
+        assert not np.allclose(xm['meanQ'], xd['meanQ'])
+        # eburgers_psp (own Maxwell scaling, HK2003 eta) is untouched
+        for k in ('meanVs', 'meanQ', 'meanEta'):
+            np.testing.assert_array_equal(
+                mod['Box']['eburgers_psp'][k], dry['Box']['eburgers_psp'][k])
+
+    def test_nested_overrides(self):
+        """HK2003 'diff' and eburgers 'bg_only' are merged, not replaced."""
+        from vbrcpy.vbr.generate_sweep import generate_parameter_sweep
+        dry = generate_parameter_sweep(self._params(), verbose=False)
+        mod = generate_parameter_sweep(self._params(method_params={
+            'viscous': {'HK2003': {'diff': {'V': 2.0e-6}}},
+            'anelastic': {'eburgers_psp': {'bg_only': {'Vstar': 2.0e-6}}},
+        }), verbose=False)
+        ed, em = dry['Box']['eburgers_psp'], mod['Box']['eburgers_psp']
+        assert not np.allclose(ed['meanEta'], em['meanEta'])   # HK2003 diff V
+        assert not np.allclose(ed['meanQ'], em['meanQ'])       # eburgers Vstar
+        for k in ('meanVs', 'meanQ', 'meanEta'):
+            np.testing.assert_array_equal(
+                mod['Box']['xfit_premelt'][k], dry['Box']['xfit_premelt'][k])
+
+    def test_validation_errors(self):
+        from vbrcpy.vbr.generate_sweep import validate_method_params
+        bad = [
+            {'visc': {}},                                                   # section
+            {'viscous': {'HZK2011x': {}}},                                  # method
+            {'viscous': {'xfit_premelt': {'Vstar': 1e-6}}},                 # key typo
+            {'viscous': {'HK2003': {'diff': 5e-6}}},                        # group as scalar
+            {'viscous': {'xfit_premelt': {'V': 'abc'}}},                    # non-number
+            {'viscous': {'HK2003': {'diff': {'Vx': 1}}}},                   # nested typo
+            {'anelastic': {'xfit_premelt': {'include_direct_melt_effect': 1}}},  # controlled
+            {'viscous': {'xfit_premelt': {'solidus_method': 'katz'}}},      # controlled
+        ]
+        for mp in bad:
+            with pytest.raises(ValueError):
+                validate_method_params(mp)
+
+    def test_yaml_strings_and_roundtrip(self, tmp_path):
+        """YAML loads '5e-6' as a string; it is converted, saved and reloaded."""
+        import yaml
+        from vbrcpy.vbr.generate_sweep import (
+            validate_method_params, generate_parameter_sweep, save_sweep, load_sweep)
+        mp = yaml.safe_load("viscous:\n  xfit_premelt: {V: 5e-6, m: 2.5}\n")
+        assert mp['viscous']['xfit_premelt']['V'] == '5e-6'
+        clean = validate_method_params(mp)
+        assert clean['viscous']['xfit_premelt']['V'] == pytest.approx(5e-6)
+
+        sweep = generate_parameter_sweep(
+            self._params(anelastic_methods=['xfit_premelt'], viscous_method='xfit_premelt',
+                         method_params=mp), verbose=False)
+        f = tmp_path / 'mp.npz'
+        save_sweep(sweep, str(f), verbose=False)
+        assert load_sweep(str(f))['method_params'] == clean

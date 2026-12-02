@@ -20,7 +20,7 @@ import os
 
 from .core import VBR, StateVariables
 from .thermal import calculate_solidus_K, _load_earth_model
-from .params import C2K
+from .params import C2K, Params_Anelastic, Params_Viscous
 
 
 def load_density_profile(model: str = 'prem',
@@ -121,6 +121,16 @@ class SweepParams:
     reference_scaling : str
         Elastic reference values: 'default' (STP olivine) or 'upper_mantle' 
         (Abers and Hacker 2016 pyrolitic upper mantle) (default: 'default')
+    method_params : dict
+        Overrides for any per-method parameter defined in ``params.py``::
+
+            {'viscous':   {'xfit_premelt': {'V': 5e-6, 'm': 2.5},
+                           'HK2003': {'diff': {'V': 6e-6}}},
+             'anelastic': {'eburgers_psp': {'bg_only': {'Vstar': 6e-6}}}}
+
+        Keys must already exist in that method's defaults (typos raise).
+        Keys controlled elsewhere in the sweep (see ``_SWEEP_CONTROLLED``)
+        are rejected.  Default: no overrides.
     """
     T: np.ndarray = field(default_factory=lambda: np.arange(1100, 1651, 25))
     phi: np.ndarray = field(default_factory=lambda: np.concatenate([
@@ -172,6 +182,11 @@ class SweepParams:
     # (0 = dry solidus).  Set via the 'solidus_water' YAML block.  Independent
     # of Ch2o, which only enters the HK2003 flow law.
     solidus_H2O_melt_wt_pct: float = 0.0
+    # Per-method parameter overrides applied to vbr.input before each depth
+    # step: {'viscous'|'anelastic': {method: {param: value, ...}}}.  Nested
+    # dicts (e.g. HK2003 'diff', eburgers 'bg_only') are merged key by key.
+    # Validated against the defaults in params.py; see validate_method_params.
+    method_params: Dict[str, Dict[str, Dict[str, Any]]] = field(default_factory=dict)
     # Lookup-table plot options
     plot_lut: bool = False            # generate LUT figures during sweep
     plot_lut_dir: str = 'lut_plots'   # output directory for LUT figures
@@ -179,8 +194,9 @@ class SweepParams:
     
     def __post_init__(self):
         """Convert to numpy arrays and resolve output_dir inheritance."""
-        # Validate viscous_method early (raise on bad input)
+        # Validate viscous_method and method_params early (raise on bad input)
         resolve_viscous_methods(self.viscous_method, self.anelastic_methods)
+        self.method_params = validate_method_params(self.method_params or {})
         self.T = np.atleast_1d(self.T).astype(float)
         self.phi = np.atleast_1d(self.phi).astype(float)
         self.gs = np.atleast_1d(self.gs).astype(float)
@@ -268,6 +284,12 @@ def generate_parameter_sweep(
         print(f"Methods: {', '.join(params.anelastic_methods)}")
         _vm = resolve_viscous_methods(params.viscous_method, params.anelastic_methods)
         print("Stored viscosity: " + ", ".join(f"{a} -> {v}" for a, v in _vm.items()))
+        if params.method_params:
+            print("Parameter overrides (method_params):")
+            for kind, per_method in params.method_params.items():
+                for method, overrides in per_method.items():
+                    for key, (default, new) in _flatten_overrides(kind, method, overrides).items():
+                        print(f"  {kind}.{method}.{key}: {default!r} -> {new!r}")
         if 'xfit_premelt' in params.anelastic_methods:
             melt_mode = 'YT2024 (direct melt effects)' if params.include_direct_melt_effect else 'YT2016 (default)'
             print(f"  xfit_premelt melt mode: {melt_mode}")
@@ -416,6 +438,20 @@ def generate_parameter_sweep(
         # Set xfit_premelt direct melt effect mode (YT2016 vs YT2024)
         if 'xfit_premelt' in params.anelastic_methods:
             vbr.input['anelastic']['xfit_premelt']['include_direct_melt_effect'] = params.include_direct_melt_effect
+
+        # User parameter overrides (method_params).  A viscous override for a
+        # method not otherwise in the run (e.g. xfit_premelt viscosity used by
+        # xfit_premelt Q) is still applied: its parameter dict is created here
+        # so that the anelastic method picks it up instead of the defaults.
+        for kind, per_method in params.method_params.items():
+            for method, overrides in per_method.items():
+                target = vbr.input[kind]
+                if method not in target:
+                    if kind == 'anelastic' and method not in params.anelastic_methods:
+                        continue
+                    target[method] = (Params_Viscous(method) if kind == 'viscous'
+                                      else Params_Anelastic(method))
+                _deep_update(target[method], overrides)
         
         vbr.run()
         
@@ -478,6 +514,7 @@ def generate_parameter_sweep(
         'solidus_method': params.solidus_method,
         'solidus_H2O_melt_wt_pct': params.solidus_H2O_melt_wt_pct,
         'viscous_methods': visc_map,
+        'method_params': params.method_params,
     }
 
     return sweep
@@ -604,6 +641,9 @@ def _save_sweep_npz(sweep: Dict[str, Any], filename: str, verbose: bool = True) 
     if 'viscous_methods' in sweep:
         for method, vm in sweep['viscous_methods'].items():
             save_dict[f'Box_{method}_viscous_method'] = np.array(vm)
+    if sweep.get('method_params'):
+        import json
+        save_dict['method_params_json'] = np.array(json.dumps(sweep['method_params'], sort_keys=True))
 
     # Add Box data with method names as keys
     for method, data in sweep['Box'].items():
@@ -766,6 +806,10 @@ def _load_sweep_npz(filename: str) -> Dict[str, Any]:
             'gsref': float(data['gs_params_gsref']),
         },
     }
+    # Parameter overrides (absent in older files / runs without overrides)
+    if 'method_params_json' in data:
+        import json
+        sweep['method_params'] = json.loads(str(data['method_params_json']))
     # Solidus provenance (absent in older files)
     if 'solidus_method' in data:
         sweep['solidus_method'] = str(data['solidus_method'])
@@ -789,6 +833,143 @@ def _load_sweep_npz(filename: str) -> Dict[str, Any]:
 
     sweep['Box'] = box
     return sweep
+
+
+# Parameters set by other sweep options (or by the sweep itself); overriding
+# them through method_params would be ignored or conflict, so it is rejected.
+_SWEEP_CONTROLLED = {
+    'anelastic': {
+        'eburgers_psp': {'method': "sweep key 'eburgers_method'"},
+        'xfit_premelt': {
+            'include_direct_melt_effect': "sweep key 'include_direct_melt_effect'",
+            'solidus_method': "sweep key 'solidus_method'",
+            'density_model': "sweep key 'density_model'",
+            'density_rho': "sweep key 'rho'",
+            'density_file': "sweep key 'density_file'",
+        },
+    },
+    'viscous': {
+        'xfit_premelt': {
+            'solidus_method': "sweep key 'solidus_method'",
+            'density_model': "sweep key 'density_model'",
+            'density_rho': "sweep key 'rho'",
+            'density_file': "sweep key 'density_file'",
+        },
+    },
+}
+_NON_PARAM_KEYS = {'func_name', 'possible_mechs', 'possible_methods', 'citations'}
+
+
+def _deep_update(target: Dict[str, Any], overrides: Dict[str, Any]) -> None:
+    """Recursively merge *overrides* into *target* in place."""
+    for key, val in overrides.items():
+        if isinstance(val, dict) and isinstance(target.get(key), dict):
+            _deep_update(target[key], val)
+        else:
+            target[key] = val
+
+
+def _method_defaults(kind: str, method: str) -> Dict[str, Any]:
+    if kind == 'viscous':
+        return Params_Viscous(method)
+    return Params_Anelastic(method)
+
+
+def _check_overrides(defaults: Dict[str, Any], overrides: Dict[str, Any], where: str,
+                     blocked: Optional[Dict[str, str]] = None) -> None:
+    """Raise if *overrides* has keys/types that don't match *defaults*."""
+    if not isinstance(overrides, dict):
+        raise ValueError(f"method_params: {where} must be a mapping, got {type(overrides).__name__}")
+    blocked = blocked or {}
+    for key, val in overrides.items():
+        if key in _NON_PARAM_KEYS or key not in defaults:
+            valid = sorted(k for k in defaults
+                           if k not in _NON_PARAM_KEYS and k not in blocked)
+            raise ValueError(
+                f"method_params: unknown parameter '{key}' for {where}. "
+                f"Valid keys: {', '.join(valid)}"
+            )
+        dflt = defaults[key]
+        if isinstance(dflt, dict):
+            if not isinstance(val, dict):
+                raise ValueError(
+                    f"method_params: {where}.{key} is a parameter group; give a mapping "
+                    f"of its entries (e.g. {{{next(iter(dflt))}: ...}}), not a single value."
+                )
+            _check_overrides(dflt, val, f"{where}.{key}")
+        elif isinstance(val, dict):
+            raise ValueError(f"method_params: {where}.{key} is a single value, not a group.")
+        elif isinstance(dflt, (int, float)) and not isinstance(dflt, bool):
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(
+                    f"method_params: {where}.{key} must be a number, got {val!r}")
+
+
+def validate_method_params(method_params: Dict[str, Any]) -> Dict[str, Any]:
+    """Check a ``method_params`` mapping against the defaults in params.py.
+
+    Numeric strings such as ``'5e-6'`` (which YAML 1.1 loads as strings)
+    are converted to floats.  Returns the cleaned mapping.
+
+    Raises
+    ------
+    ValueError
+        For an unknown section/method/parameter, a non-numeric value for a
+        numeric parameter, or a parameter controlled by another sweep option.
+    """
+    if not method_params:
+        return {}
+    if not isinstance(method_params, dict):
+        raise ValueError("method_params must be a mapping {viscous|anelastic: {method: {...}}}")
+
+    def _numify(obj):
+        if isinstance(obj, dict):
+            return {k: _numify(v) for k, v in obj.items()}
+        if isinstance(obj, str):
+            try:
+                return float(obj)
+            except ValueError:
+                return obj
+        return obj
+
+    method_params = _numify(method_params)
+    for kind, per_method in method_params.items():
+        if kind not in ('viscous', 'anelastic'):
+            raise ValueError(
+                f"method_params: unknown section '{kind}'; use 'viscous' and/or 'anelastic'.")
+        if not isinstance(per_method, dict):
+            raise ValueError(f"method_params.{kind} must be a mapping of method names")
+        known = (VISCOUS_METHODS if kind == 'viscous'
+                 else Params_Anelastic()['possible_methods'])
+        for method, overrides in per_method.items():
+            if method not in known:
+                raise ValueError(
+                    f"method_params.{kind}: unknown method '{method}'; options: {list(known)}")
+            for key in (overrides or {}):
+                reason = _SWEEP_CONTROLLED.get(kind, {}).get(method, {}).get(key)
+                if reason:
+                    raise ValueError(
+                        f"method_params.{kind}.{method}.{key} is set by the {reason}; "
+                        f"use that instead.")
+            _check_overrides(_method_defaults(kind, method), overrides or {},
+                             f"{kind}.{method}",
+                             blocked=_SWEEP_CONTROLLED.get(kind, {}).get(method))
+    return method_params
+
+
+def _flatten_overrides(kind: str, method: str, overrides: Dict[str, Any]) -> Dict[str, tuple]:
+    """{'diff.V': (default, new), ...} for logging."""
+    out = {}
+
+    def _walk(dflt, ovr, prefix):
+        for k, v in ovr.items():
+            if isinstance(v, dict):
+                _walk(dflt[k], v, f"{prefix}{k}.")
+            else:
+                out[f"{prefix}{k}"] = (dflt[k], v)
+
+    _walk(_method_defaults(kind, method), overrides, '')
+    return out
 
 
 VISCOUS_METHODS = ('HK2003', 'xfit_premelt')
@@ -1048,6 +1229,7 @@ def load_sweep_params_from_yaml(config_file: str) -> SweepParams:
     include_direct_melt_effect = cfg.get('include_direct_melt_effect', 0)
     solidus_method = cfg.get('solidus_method', 'hirschmann')
     solidus_H2O_melt_wt_pct = _parse_solidus_water(cfg.get('solidus_water'))
+    method_params = cfg.get('method_params') or {}
 
     # Parse elastic scaling options
     if 'elastic' in cfg:
@@ -1110,6 +1292,7 @@ def load_sweep_params_from_yaml(config_file: str) -> SweepParams:
         reference_scaling=reference_scaling,
         solidus_method=solidus_method,
         solidus_H2O_melt_wt_pct=solidus_H2O_melt_wt_pct,
+        method_params=method_params,
         plot_lut=plot_lut,
         plot_lut_dir=plot_lut_dir,
         plot_lut_every_n=plot_lut_every_n,
