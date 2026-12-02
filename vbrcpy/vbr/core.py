@@ -540,7 +540,7 @@ class VBR:
             if mech in ('diff', 'disl'):
                 is_wet = fH2O > 0
                 A   = np.where(is_wet, mp.get('A_wet', mp['A']),   mp['A'])
-                Q   = np.where(is_wet, mp.get('Q_wet', mp['Q']),   mp['Q'])
+                E   = np.where(is_wet, mp.get('E_wet', mp['E']),   mp['E'])
                 V   = np.where(is_wet, mp.get('V_wet', mp['V']),   mp['V'])
                 p   = np.where(is_wet, mp.get('p_wet', mp['p']),   mp['p'])
                 n   = np.where(is_wet, mp.get('n_wet', mp['n']),   mp['n'])
@@ -553,7 +553,7 @@ class VBR:
                 T_C = T_K - 273.0
                 hi = T_C >= 1250
                 A   = np.where(hi, mp['A_gt1250'],   mp['A_lt1250'])
-                Q   = np.where(hi, mp['Q_gt1250'],   mp['Q_lt1250'])
+                E   = np.where(hi, mp['E_gt1250'],   mp['E_lt1250'])
                 V   = np.where(hi, mp['V_gt1250'],   mp['V_lt1250'])
                 p   = np.where(hi, mp['p_gt1250'],   mp['p_lt1250'])
                 n   = np.where(hi, mp['n_gt1250'],   mp['n_lt1250'])
@@ -566,9 +566,9 @@ class VBR:
             if melt_enh == 0:
                 x_phi_c_m = np.ones_like(T_K)
 
-            # Flow law: sr = A * sig^n * d^(-p) * exp(-(Q+P*V)/(R*T)) * fH2O^r
+            # Flow law: sr = A * sig^n * d^(-p) * exp(-(E+P*V)/(R*T)) * fH2O^r
             sr = (A * (sig ** n) * (d ** (-p))
-                  * np.exp(-(Q + P_eff * V) / (R * T_K))
+                  * np.exp(-(E + P_eff * V) / (R * T_K))
                   * np.where(fH2O > 0, fH2O ** r, np.ones_like(fH2O)))
 
             # Correct to truly melt-free

@@ -382,7 +382,7 @@ def Params_Viscous(method: str = '', global_params: Optional[Params_Global] = No
         params['diff'] = {
             # dry
             'A': 1.5e9,       # preexponential for Coble diffusion creep
-            'Q': 375e3,       # activation energy (J/mol)
+            'E': 375e3,       # activation energy (J/mol)
             'V': 10e-6,       # activation volume (m^3/mol)
             'p': 3,           # grain size exponent
             'n': 1,           # stress exponent
@@ -392,7 +392,7 @@ def Params_Viscous(method: str = '', global_params: Optional[Params_Global] = No
             'x_phi_c': x_phi_c[0],
             # wet
             'A_wet': 2.5e7,
-            'Q_wet': 375e3,
+            'E_wet': 375e3,
             'V_wet': 10e-6,
             'p_wet': 3,
             'n_wet': 1,
@@ -404,7 +404,7 @@ def Params_Viscous(method: str = '', global_params: Optional[Params_Global] = No
         params['disl'] = {
             # dry
             'A': 1.1e5,       # preexponential
-            'Q': 530e3,       # activation energy (J/mol)
+            'E': 530e3,       # activation energy (J/mol)
             'V': 15e-6,       # activation volume (m^3/mol)
             'n': 3.5,         # stress exponent
             'p': 0,           # grain size exponent
@@ -414,7 +414,7 @@ def Params_Viscous(method: str = '', global_params: Optional[Params_Global] = No
             'x_phi_c': x_phi_c[1],
             # wet
             'A_wet': 1600.0,
-            'Q_wet': 520e3,
+            'E_wet': 520e3,
             'V_wet': 22e-6,
             'n_wet': 3.5,
             'p_wet': 0,
@@ -425,7 +425,7 @@ def Params_Viscous(method: str = '', global_params: Optional[Params_Global] = No
         }
         params['gbs'] = {
             'A_lt1250': 6.5e3,  # preexponential for GBS-disl creep (T < 1250C)
-            'Q_lt1250': 400e3,  # activation energy for GBS-disl creep (J/mol)
+            'E_lt1250': 400e3,  # activation energy for GBS-disl creep (J/mol)
             'V_lt1250': 15e-6,  # activation volume
             'p_lt1250': 2,      # grain size exponent
             'n_lt1250': 3.5,    # stress exponent
@@ -435,7 +435,7 @@ def Params_Viscous(method: str = '', global_params: Optional[Params_Global] = No
             'x_phi_c_lt1250': x_phi_c[2],
 
             'A_gt1250': 4.7e10, # preexponential for GBS-disl creep (T >= 1250C)
-            'Q_gt1250': 600e3,  # activation energy for GBS-disl creep (J/mol)
+            'E_gt1250': 600e3,  # activation energy for GBS-disl creep (J/mol)
             'V_gt1250': 15e-6,  # activation volume (m^3/mol)
             'p_gt1250': 2,      # grain size exponent
             'n_gt1250': 3.5,    # stress exponent
@@ -471,5 +471,5 @@ def Params_Viscous(method: str = '', global_params: Optional[Params_Global] = No
         params['R'] = 8.314  # gas constant
         params['m'] = 3  # grain size exponent
         params['dg_um_r'] = 0.004 * 1e6  # reference grain size [um] = 4mm
-        
+
     return params
