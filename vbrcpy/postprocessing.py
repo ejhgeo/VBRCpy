@@ -95,6 +95,16 @@ DEFAULT_PLOT_VARS = ["T_mean", "log10_eta_mean", "phi_mean", "gs_mean_mm"]
 # CSV → NetCDF conversion
 # =========================================================================
 
+def _list_methods(csv_path: str) -> List[str]:
+    """Distinct ``anelastic_method`` values in a split CSV (sorted)."""
+    import pandas as pd
+
+    if "anelastic_method" not in pd.read_csv(csv_path, nrows=0).columns:
+        return []
+    df = pd.read_csv(csv_path, usecols=["anelastic_method"])
+    return sorted(df["anelastic_method"].dropna().astype(str).unique())
+
+
 def _build_grid(csv_path: str):
     """Read a single CSV and determine the (lat, lon, z) grid vectors.
 
@@ -122,8 +132,11 @@ def _convert_one_group(
     z: np.ndarray,
     outdir: str,
     group_name: str,
+    method: Optional[str] = None,
 ) -> Optional[str]:
     """Read one CSV, reshape to 3-D, write a compressed NetCDF.
+
+    If *method* is given, only rows with that ``anelastic_method`` are used.
 
     Returns the path to the written file, or *None* if skipped.
     """
@@ -137,17 +150,20 @@ def _convert_one_group(
     stem = os.path.basename(csv_path).replace(".csv", "")
     print(f"  Loading {stem}.csv ...")
 
-    usecols = ["lat", "lon", "z"] + data_cols
+    key_cols = ["lat", "lon", "z"] + (["anelastic_method"] if method else [])
+    usecols = key_cols + data_cols
     try:
         df = pd.read_csv(csv_path, usecols=usecols)
     except ValueError:
         present = pd.read_csv(csv_path, nrows=0).columns.tolist()
-        usecols = ["lat", "lon", "z"] + [c for c in data_cols if c in present]
+        usecols = key_cols + [c for c in data_cols if c in present]
         data_cols = [c for c in data_cols if c in present]
         if not data_cols:
             print(f"  Skipping {group_name}: no matching data columns")
             return None
         df = pd.read_csv(csv_path, usecols=usecols)
+    if method:
+        df = df[df["anelastic_method"] == method]
 
     print(f"    {len(df):,} rows loaded ({time.time()-t0:.1f}s)")
 
@@ -209,6 +225,13 @@ def csv_to_netcdf(
         Variable groups to convert (keys of :data:`VARIABLE_GROUPS`).
         Defaults to all groups.
 
+    Notes
+    -----
+    If the CSVs contain more than one ``anelastic_method``, each method is
+    written to its own subdirectory, ``<outdir>/<method>/<group>.nc``, so
+    that methods are not overwritten on the shared (z, lat, lon) grid.  A
+    single-method run keeps the flat ``<outdir>/<group>.nc`` layout.
+
     Returns
     -------
     list of str
@@ -235,22 +258,31 @@ def csv_to_netcdf(
         raise FileNotFoundError(f"No CSV files found in {csv_dir}")
 
     lat, lon, z = _build_grid(grid_csv)
+    methods = _list_methods(grid_csv)
+    if len(methods) > 1:
+        print(f"  {len(methods)} anelastic methods found ({', '.join(methods)}) "
+              f"— writing one subdirectory per method")
+        targets = [(m, os.path.join(outdir, m)) for m in methods]
+    else:
+        targets = [(None, outdir)]
 
     groups = groups or list(VARIABLE_GROUPS.keys())
     written: List[str] = []
     t_total = time.time()
 
-    for group_name in groups:
-        if group_name not in VARIABLE_GROUPS:
-            print(f"  Unknown group '{group_name}' — skipping")
-            continue
-        csv_path = os.path.join(csv_dir, f"{group_name}.csv")
-        nc_path = _convert_one_group(
-            csv_path, VARIABLE_GROUPS[group_name],
-            lat, lon, z, outdir, group_name,
-        )
-        if nc_path:
-            written.append(nc_path)
+    for method, target_dir in targets:
+        os.makedirs(target_dir, exist_ok=True)
+        for group_name in groups:
+            if group_name not in VARIABLE_GROUPS:
+                print(f"  Unknown group '{group_name}' — skipping")
+                continue
+            csv_path = os.path.join(csv_dir, f"{group_name}.csv")
+            nc_path = _convert_one_group(
+                csv_path, VARIABLE_GROUPS[group_name],
+                lat, lon, z, target_dir, group_name, method=method,
+            )
+            if nc_path:
+                written.append(nc_path)
 
     elapsed = time.time() - t_total
     print(f"\nDone: {len(written)} NetCDF files in {elapsed:.0f}s")
@@ -263,9 +295,19 @@ def csv_to_netcdf(
 # Data loading helpers
 # =========================================================================
 
+def netcdf_methods(nc_dir: str) -> List[str]:
+    """Anelastic-method subdirectories of a multi-method ``ml_estimates_nc/``.
+
+    Returns an empty list for the flat single-method layout.
+    """
+    return sorted(p.name for p in Path(nc_dir).iterdir()
+                  if p.is_dir() and any(p.glob("*.nc")))
+
+
 def load_from_netcdf(
     nc_dir: str,
     variables: Sequence[str],
+    method: Optional[str] = None,
 ) -> xr.Dataset:
     """Load variables from per-group NetCDF files into a single Dataset.
 
@@ -275,12 +317,32 @@ def load_from_netcdf(
         Directory containing NetCDF files (temperature.nc, melt.nc, etc.).
     variables : sequence of str
         Variable names to load.
+    method : str, optional
+        Anelastic method to load from a multi-method directory
+        (``<nc_dir>/<method>/``).  Required when *nc_dir* holds more than
+        one method; ignored for the flat single-method layout.
 
     Returns
     -------
     xr.Dataset
         Combined dataset with dimensions ``(z, lat, lon)``.
     """
+    sub_methods = netcdf_methods(nc_dir)
+    if sub_methods and not any(Path(nc_dir).glob("*.nc")):
+        if method is None:
+            if len(sub_methods) > 1:
+                raise ValueError(
+                    f"{nc_dir} holds several anelastic methods {sub_methods}; "
+                    f"pass method=..."
+                )
+            method = sub_methods[0]
+        if method not in sub_methods:
+            raise FileNotFoundError(
+                f"No NetCDF output for method '{method}' in {nc_dir} "
+                f"(available: {sub_methods})"
+            )
+        nc_dir = os.path.join(nc_dir, method)
+
     ds_parts = []
     loaded_vars: set = set()
     for nc_file in sorted(Path(nc_dir).glob("*.nc")):
@@ -349,7 +411,7 @@ def find_data_source(
         d = Path(d)
         if prefer_nc:
             nc_dir = d / "ml_estimates_nc"
-            if nc_dir.is_dir() and any(nc_dir.glob("*.nc")):
+            if nc_dir.is_dir() and any(nc_dir.glob("**/*.nc")):
                 return str(nc_dir), "nc"
         csv_found = find_ml_estimates(str(d))
         if csv_found:
@@ -574,7 +636,7 @@ def _cli_plot_maps():
     )
     parser.add_argument(
         "--method", default=None,
-        help="Anelastic method to filter (only used with CSV input)",
+        help="Anelastic method to plot (required for multi-method output)",
     )
     parser.add_argument(
         "--width", type=float, default=16.0,
@@ -609,7 +671,7 @@ def _cli_plot_maps():
     print(f"Loading results from {data_path} (format: {fmt})")
 
     if fmt == "nc":
-        ds = load_from_netcdf(data_path, args.vars)
+        ds = load_from_netcdf(data_path, args.vars, method=args.method)
     else:
         df = load_from_csv(data_path, method=args.method)
         if df.empty:

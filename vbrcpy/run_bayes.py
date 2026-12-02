@@ -790,6 +790,12 @@ def run_bayesian_inversion(
         sweep = load_sweep_data(config.sweep_file)
         first_run = False
     
+    # Streaming state shared across anelastic methods: all methods append to
+    # the same split CSVs, so stale files are cleaned once (not per method)
+    # and NetCDF conversion runs once after the last method.
+    _streaming_cleaned = False
+    _streamed_est_dir = None
+
     # Loop over anelastic methods
     for anelastic_method in config.anelastic_methods:
         print(f"Calculating inference for {anelastic_method}")
@@ -821,13 +827,22 @@ def run_bayesian_inversion(
                     _streaming_csv_parent = inversion_dir
 
                 _est_dir = os.path.join(_streaming_csv_parent, 'ml_estimates')
-                _progress_file = os.path.join(_est_dir, '_progress.txt')
+                # One progress file per method (depth batches are per method)
+                _progress_file = os.path.join(
+                    _est_dir, f'_progress_{anelastic_method}.txt')
+                _legacy_progress = os.path.join(_est_dir, '_progress.txt')
                 _completed_depths: set = set()
 
                 if config.resume:
                     # Try to read completed depths from progress file
-                    if os.path.isfile(_progress_file):
-                        with open(_progress_file, 'r') as _pf:
+                    # (legacy shared file is only unambiguous for 1 method)
+                    _pf_path = _progress_file
+                    if (not os.path.isfile(_pf_path)
+                            and len(config.anelastic_methods) == 1
+                            and os.path.isfile(_legacy_progress)):
+                        _pf_path = _legacy_progress
+                    if os.path.isfile(_pf_path):
+                        with open(_pf_path, 'r') as _pf:
                             for _line in _pf:
                                 _line = _line.strip()
                                 if _line:
@@ -846,6 +861,9 @@ def run_bayesian_inversion(
                             with open(_coords_csv, 'r') as _cf:
                                 _reader = _csv.DictReader(_cf)
                                 for _row in _reader:
+                                    if _row.get('anelastic_method',
+                                                anelastic_method) != anelastic_method:
+                                        continue
                                     if 'z_min' in _row and 'z_max' in _row:
                                         _completed_depths.add(
                                             (float(_row['z_min']),
@@ -863,16 +881,19 @@ def run_bayesian_inversion(
                     else:
                         print("     Resume: no previous progress found, "
                               "starting from scratch.")
-                else:
+                elif not _streaming_cleaned:
                     # Clean any leftover CSVs from a previous run so
                     # append mode doesn't concatenate onto stale data.
+                    # Done once, before the first method — later methods
+                    # append to the same files.
                     if os.path.isdir(_est_dir):
                         import glob as _glob
                         for _old in _glob.glob(os.path.join(_est_dir, '*.csv')):
                             os.remove(_old)
-                        # Also remove stale progress file
-                        if os.path.isfile(_progress_file):
-                            os.remove(_progress_file)
+                        # Also remove stale progress files
+                        for _old in _glob.glob(os.path.join(_est_dir, '_progress*.txt')):
+                            os.remove(_old)
+                _streaming_cleaned = True
 
             def _on_batch(batch_results, depth_key):
                 nonlocal _streaming_n_errors, _streaming_batch_count, _streaming_n_ok
@@ -916,12 +937,8 @@ def run_bayesian_inversion(
                     print(f"\n     ML estimates streamed to {_est_dir}/ "
                           f"({_streaming_batch_count} depth batches, "
                           f"{_streaming_n_ok} locations)")
-
-                    # Auto-convert to NetCDF if requested
-                    if config.save_ml_netcdf:
-                        from .postprocessing import csv_to_netcdf
-                        print("\n     Converting CSVs to NetCDF ...")
-                        csv_to_netcdf(_est_dir)
+                    # NetCDF conversion runs once after all methods (below)
+                    _streamed_est_dir = _est_dir
 
                 # Mark that CSV writing is already done so the final
                 # write_split_ml_csv call is skipped for this method.
@@ -1191,6 +1208,12 @@ def run_bayesian_inversion(
                     'T_post': posterior['T'],
                 }
     
+    # Auto-convert streamed CSVs (all methods) to NetCDF if requested
+    if _streamed_est_dir is not None and config.save_ml_netcdf:
+        from .postprocessing import csv_to_netcdf
+        print("\n     Converting CSVs to NetCDF ...")
+        csv_to_netcdf(_streamed_est_dir)
+
     # Normalize ensemble PDFs (equal weighting across methods)
     n_methods = len(config.anelastic_methods)
     n_methods_no_mxw = n_methods - (1 if 'xfit_mxw' in config.anelastic_methods else 0)

@@ -2,6 +2,8 @@
 Parallel dispatch smoke test: verify parallel results match sequential.
 """
 
+import os
+
 import numpy as np
 import pytest
 
@@ -135,3 +137,61 @@ class TestParallelMatchesSequential:
                 seq_ml['predicted_Vs'], par_ml['predicted_Vs'], rtol=1e-12,
                 err_msg=f"Location {i}: predicted_Vs mismatch"
             )
+
+
+@pytest.mark.integration
+class TestStreamingMultiMethod:
+    """Streaming (>1000 locations) with 2 anelastic methods keeps both methods.
+
+    Regression: the per-method stale-file cleanup used to delete the first
+    method's streamed CSVs, and NetCDF conversion collapsed methods onto one
+    (z, lat, lon) grid.
+    """
+
+    def test_both_methods_written(self, tiny_sweep, tmp_path):
+        import pandas as pd
+        import xarray as xr
+        from vbrcpy.vbr.generate_sweep import save_sweep
+        from vbrcpy.run_bayes import run_bayesian_inversion
+        from vbrcpy.postprocessing import load_from_netcdf, netcdf_methods
+
+        methods = ['eburgers_psp', 'xfit_premelt']
+        sweep_file = tmp_path / 'sweep.npz'
+        save_sweep(tiny_sweep, str(sweep_file), verbose=False)
+
+        # 2 depths x 26 x 26 = 1352 locations (> 1000 -> streaming path)
+        lat = np.linspace(-50, -45, 26)
+        lon = np.linspace(-75, -70, 26)
+        depth = np.array([100.0, 125.0])
+        vs = np.full((2, 26, 26), 4.3) + 0.05 * np.random.default_rng(0).standard_normal((2, 26, 26))
+        model = tmp_path / 'model.nc'
+        xr.Dataset({'vs': (('depth', 'latitude', 'longitude'), vs)},
+                   coords={'depth': depth, 'latitude': lat, 'longitude': lon}
+                   ).to_netcdf(model)
+
+        config = InversionConfig(
+            location_mode='model', vs_file=str(model), q_file='prem',
+            model_z_range=(90.0, 135.0),
+            sweep_file=str(sweep_file), output_dir=str(tmp_path / 'out'),
+            anelastic_methods=methods, obs_types='VsQ',
+            default_vs_error=0.05, default_q_error=50.0, q_error_mode='absolute',
+            save_plots=False, save_ml_csv=True, save_ml_netcdf=True,
+            parallel_workers=2,
+        )
+        run_bayesian_inversion(config)
+
+        inv_dir = config.resolve_inversion_dir()
+        est = os.path.join(inv_dir, 'ml_estimates')
+        df = pd.read_csv(os.path.join(est, 'viscosity.csv'))
+        counts = df.groupby('anelastic_method').size().to_dict()
+        assert counts == {m: 2 * 26 * 26 for m in methods}
+
+        nc_dir = os.path.join(inv_dir, 'ml_estimates_nc')
+        assert netcdf_methods(nc_dir) == sorted(methods)
+        eta = {m: load_from_netcdf(nc_dir, ['log10_eta_mean'], method=m)['log10_eta_mean']
+               for m in methods}
+        for m in methods:
+            assert np.isfinite(eta[m].values).all()
+        assert not np.allclose(eta['eburgers_psp'], eta['xfit_premelt'])
+        with pytest.raises(ValueError):
+            load_from_netcdf(nc_dir, ['log10_eta_mean'])

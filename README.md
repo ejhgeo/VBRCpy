@@ -83,6 +83,13 @@ vbrc-to-netcdf --csv path/to/ml_estimates/
 vbrc-plot-maps --depth 100 200 400 --vars T_mean log10_eta_mean phi_mean gs_mean_mm
 ```
 
+With more than one anelastic method, the split CSVs hold one row per
+location per method, and `vbrc-to-netcdf` writes one subdirectory per method
+(`ml_estimates_nc/<method>/*.nc`). Choose which one to map with
+`vbrc-plot-maps --method <name>`, or in Python use
+`load_from_netcdf(nc_dir, vars, method=...)`. Single-method runs keep the
+flat `ml_estimates_nc/*.nc` layout.
+
 ## Features
 
 - **Bayesian inversion** of Vs and/or Q at arbitrary locations and depth ranges

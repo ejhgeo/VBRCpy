@@ -1,4 +1,4 @@
-# Bayesian Fitting for Seismic Inversion (Python)
+# VBRCpy: Bayesian Inference of Mantle Properties from Seismic Models
 
 Python implementation of the MATLAB [VBR Calculator](https://github.com/vbr-calc/vbr)
 for estimating temperature, melt fraction, grain size, and **viscosity** from seismic 
