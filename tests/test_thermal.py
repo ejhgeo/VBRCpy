@@ -17,6 +17,7 @@ from vbrcpy.vbr.thermal import (
     _load_earth_model,
     calculate_solidus_K,
     load_geotherm,
+    melt_water_from_bulk,
 )
 
 pytestmark = pytest.mark.fast
@@ -180,6 +181,37 @@ class TestCalculateSolidusK:
         # All should be between 1500-2500 K
         for T in [T_hirsch, T_katz, T_yk]:
             assert 1500 < T < 2500
+
+    @pytest.mark.parametrize("method,kw", [
+        ('hirschmann', {}),
+        ('katz', {}),
+        ('yk2001', {'depth_km': np.array([150.0])}),
+    ])
+    def test_wet_solidus_matches_katz_depression(self, method, kw):
+        """H2O_melt_wt_pct lowers the solidus by exactly the Katz 2003 dT."""
+        P = np.array([5.0])
+        dry = calculate_solidus_K(P, method=method, **kw)
+        wet = calculate_solidus_K(P, method=method, H2O_melt_wt_pct=1.0, **kw)
+        dT, _ = _depression_katz(np.array([1.0]), P)
+        np.testing.assert_allclose(dry - wet, dT, rtol=1e-12)
+
+    def test_default_is_dry(self):
+        P = np.array([3.0])
+        np.testing.assert_array_equal(
+            calculate_solidus_K(P), calculate_solidus_K(P, H2O_melt_wt_pct=0.0))
+
+
+class TestMeltWaterFromBulk:
+    def test_default_partition(self):
+        """100 wt ppm bulk with D=0.01 -> 1 wt% in melt."""
+        np.testing.assert_allclose(melt_water_from_bulk(100.0), 1.0)
+
+    def test_custom_partition(self):
+        np.testing.assert_allclose(melt_water_from_bulk(100.0, D_H2O=0.02), 0.5)
+
+    def test_rejects_nonpositive_D(self):
+        with pytest.raises(ValueError):
+            melt_water_from_bulk(100.0, D_H2O=0.0)
 
 
 class TestGeotherm:

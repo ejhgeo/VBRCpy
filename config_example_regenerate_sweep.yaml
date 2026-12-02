@@ -125,6 +125,18 @@ sweep_generation:
   #   'yk2001'     - Yamazaki & Karato (2001) depth-dependent solidus
   solidus_method: hirschmann
 
+  # Optional wet solidus: Katz et al. (2003) water depression applied to the
+  # chosen solidus_method.  Changes T/Tsolidus, so it affects xfit_premelt Q,
+  # Vs and viscosity (eburgers/andrade/xfit_mxw and HK2003 do not use the
+  # solidus).  Independent of Ch2o below, which only enters HK2003.
+  # Give EITHER bulk water + partition coefficient (melt = bulk / D) ...
+  # solidus_water:
+  #   bulk_H2O_ppm: 100      # wt ppm H2O in bulk rock (note: not H/10^6 Si)
+  #   D_H2O: 0.01            # bulk/melt partition coefficient (Katz 2003)
+  # ... OR the melt water content directly:
+  # solidus_water:
+  #   melt_H2O_wt_pct: 1.0   # wt% H2O in melt
+
   # --------------------------------------------------------------------------
   # Reference Earth model (for profile comparison plots in runner scripts)
   # --------------------------------------------------------------------------
@@ -136,7 +148,7 @@ sweep_generation:
   # Other parameters (optional)
   # --------------------------------------------------------------------------
   sig_MPa: 0.1             # differential stress [MPa]
-  Ch2o: 0                  # water content [ppm]
+  Ch2o: 0                  # water content [H/10^6 Si]; HK2003 flow law only (>= 50 -> wet constants)
   eburgers_method: FastBurger  # or 'PointWise' (default: FastBurger)
 
   # --------------------------------------------------------------------------

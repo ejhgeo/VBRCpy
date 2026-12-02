@@ -562,6 +562,31 @@ def _depression_dasgupta(CO2: np.ndarray) -> np.ndarray:
     return dTz
 
 
+def melt_water_from_bulk(bulk_H2O_ppm: ArrayLike, D_H2O: float = 0.01) -> np.ndarray:
+    """
+    Water content of the incipient melt from bulk water content.
+
+    Batch-melting limit F -> 0 of Katz et al. (2003) eq. 18,
+    X_H2O_melt = X_H2O_bulk / (D + F(1 - D)) -> X_H2O_bulk / D.
+    This is the melt composition that sets the solidus.
+
+    Parameters
+    ----------
+    bulk_H2O_ppm : array_like
+        Bulk water content in wt ppm H2O (not H/10^6 Si).
+    D_H2O : float
+        Bulk/melt partition coefficient for water (Katz et al. 2003: 0.01).
+
+    Returns
+    -------
+    array
+        Water content of the melt in wt%.
+    """
+    if D_H2O <= 0:
+        raise ValueError(f"D_H2O must be positive, got {D_H2O}")
+    return np.asarray(bulk_H2O_ppm, dtype=float) * 1e-4 / D_H2O
+
+
 def calculate_solidus_K(
     P_GPa: ArrayLike,
     method: str = 'hirschmann',
@@ -569,10 +594,11 @@ def calculate_solidus_K(
     density_model: str = 'constant',
     density_rho: float = 3400.0,
     density_file: Optional[str] = None,
+    H2O_melt_wt_pct: ArrayLike = 0.0,
 ) -> np.ndarray:
     """
     Convenience function to calculate solidus in Kelvin.
-    
+
     Parameters
     ----------
     P_GPa : array_like
@@ -588,7 +614,11 @@ def calculate_solidus_K(
         Constant density in kg/m³ (when density_model='constant').
     density_file : str, optional
         Path to custom density CSV (when density_model='custom').
-        
+    H2O_melt_wt_pct : array_like
+        Water content of the melt phase in wt% (default: 0, dry solidus).
+        Applied as a Katz et al. (2003) depression to any *method*.
+        See :func:`melt_water_from_bulk` to convert from bulk water.
+
     Returns
     -------
     array
@@ -596,7 +626,7 @@ def calculate_solidus_K(
     """
     P_Pa = np.atleast_1d(P_GPa) * 1e9
     result = solidus(
-        P_Pa, H2O=0.0, CO2=0.0, method=method,
+        P_Pa, H2O=H2O_melt_wt_pct, CO2=0.0, method=method,
         depth_km=depth_km, density_model=density_model,
         density_rho=density_rho, density_file=density_file,
     )

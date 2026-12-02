@@ -596,6 +596,21 @@ Configurable via `solidus_method` in the sweep config:
 - `katz`: Katz et al. (2003)
 - `yk2001`: Yamazaki & Karato (2001) — uses depth-dependent pressure from earth model
 
+A wet solidus can be used with any method via the optional `solidus_water` sweep
+key. Water lowers T_solidus by the Katz et al. (2003) depression, which raises
+T/T_solidus. That changes **xfit_premelt** Vs, Q and viscosity. The other anelastic
+methods and HK2003 do not use the solidus. `Ch2o` is separate: it only switches
+the HK2003 flow law to its wet constants.
+
+```yaml
+sweep_generation:
+  solidus_method: hirschmann
+  solidus_water:
+    bulk_H2O_ppm: 100   # wt ppm H2O in bulk rock; melt = bulk / D_H2O
+    D_H2O: 0.01         # default
+  # or: solidus_water: {melt_H2O_wt_pct: 1.0}
+```
+
 ```python
 from vbrcpy.vbr.thermal import solidus, calculate_solidus_K
 
@@ -604,13 +619,10 @@ T_sol = solidus(P_GPa=2.0, method='katz')  # Katz et al. 2003
 T_sol = solidus(P_GPa=2.0, method='hirschmann')  # Hirschmann 2000
 T_sol = solidus(P_GPa=2.0, method='yk2001')  # Yamazaki & Karato 2001
 
-# With volatile depression
-T_sol_wet = calculate_solidus_K(
-    P_GPa=2.0,
-    solidus_method='katz',
-    Cf_H2O=0.01,  # 1 wt% H2O
-    Cf_CO2=0.001, # 0.1 wt% CO2
-)
+# With water depression (Katz et al. 2003), in Kelvin
+from vbrcpy.vbr.thermal import melt_water_from_bulk
+H2O_melt = melt_water_from_bulk(100.0, D_H2O=0.01)  # 100 wt ppm bulk -> 1 wt% in melt
+T_sol_wet = calculate_solidus_K(P_GPa=2.0, method='katz', H2O_melt_wt_pct=H2O_melt)
 ```
 
 ## Output

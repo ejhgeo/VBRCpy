@@ -146,3 +146,62 @@ class TestSweepMethodDifferences:
         for method in tiny_sweep['Box']:
             q = tiny_sweep['Box'][method]['meanQ']
             assert np.all(q > 0), f"{method}: Q has non-positive values"
+
+
+class TestWetSolidus:
+    """solidus_water lowers Tsolidus -> xfit_premelt softens; eburgers unaffected."""
+
+    @staticmethod
+    def _params(**kw):
+        from vbrcpy.vbr.generate_sweep import SweepParams
+        return SweepParams(
+            T=np.array([1200.0, 1350.0, 1450.0]),
+            phi=np.array([0.0, 0.01]),
+            gs=np.array([1000.0, 5000.0]),
+            z_min=100.0, z_max=200.0, n_z=3, n_freq=3,
+            anelastic_methods=['xfit_premelt', 'eburgers_psp'],
+            viscous_method='HK2003',
+            density_model='constant', rho=3300.0,
+            **kw,
+        )
+
+    def test_wet_solidus_softens_xfit_premelt_only(self):
+        from vbrcpy.vbr.generate_sweep import generate_parameter_sweep
+        dry = generate_parameter_sweep(self._params(), verbose=False)
+        wet = generate_parameter_sweep(
+            self._params(solidus_H2O_melt_wt_pct=1.0), verbose=False)
+
+        xd, xw = dry['Box']['xfit_premelt'], wet['Box']['xfit_premelt']
+        assert np.all(xw['meanQ'] <= xd['meanQ'])
+        assert np.all(xw['meanVs'] <= xd['meanVs'])
+        assert not np.allclose(xw['meanQ'], xd['meanQ'])
+
+        for k in ('meanVs', 'meanQ', 'meanEta'):
+            np.testing.assert_array_equal(
+                wet['Box']['eburgers_psp'][k], dry['Box']['eburgers_psp'][k])
+        assert wet['solidus_H2O_melt_wt_pct'] == 1.0
+
+    def test_yaml_parsing(self):
+        from vbrcpy.vbr.generate_sweep import _parse_solidus_water
+        assert _parse_solidus_water(None) == 0.0
+        assert _parse_solidus_water({}) == 0.0
+        assert _parse_solidus_water({'bulk_H2O_ppm': 100}) == pytest.approx(1.0)
+        assert _parse_solidus_water({'bulk_H2O_ppm': 100, 'D_H2O': 0.02}) == pytest.approx(0.5)
+        assert _parse_solidus_water({'melt_H2O_wt_pct': 0.3}) == pytest.approx(0.3)
+        with pytest.raises(ValueError):
+            _parse_solidus_water({'bulk_H2O_ppm': 100, 'melt_H2O_wt_pct': 1.0})
+        with pytest.raises(ValueError):
+            _parse_solidus_water({'bulk_ppm': 100})
+        with pytest.raises(ValueError):
+            _parse_solidus_water(100)
+
+    def test_npz_roundtrip(self, tmp_path):
+        from vbrcpy.vbr.generate_sweep import (
+            generate_parameter_sweep, save_sweep, load_sweep)
+        sweep = generate_parameter_sweep(
+            self._params(solidus_H2O_melt_wt_pct=0.5), verbose=False)
+        f = tmp_path / 'wet.npz'
+        save_sweep(sweep, str(f), verbose=False)
+        loaded = load_sweep(str(f))
+        assert loaded['solidus_H2O_melt_wt_pct'] == pytest.approx(0.5)
+        assert loaded['solidus_method'] == 'hirschmann'

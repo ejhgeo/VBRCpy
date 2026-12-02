@@ -165,6 +165,10 @@ class SweepParams:
     pressure_scaling: str = 'cammarano'  # Options: 'cammarano', 'abramson', 'upper_mantle'
     reference_scaling: str = 'default'  # Options: 'default', 'upper_mantle'
     solidus_method: str = 'hirschmann'  # Options: 'hirschmann', 'katz', 'yk2001'
+    # Water in the melt phase [wt%] for Katz et al. (2003) solidus depression
+    # (0 = dry solidus).  Set via the 'solidus_water' YAML block.  Independent
+    # of Ch2o, which only enters the HK2003 flow law.
+    solidus_H2O_melt_wt_pct: float = 0.0
     # Lookup-table plot options
     plot_lut: bool = False            # generate LUT figures during sweep
     plot_lut_dir: str = 'lut_plots'   # output directory for LUT figures
@@ -260,6 +264,11 @@ def generate_parameter_sweep(
         if 'xfit_premelt' in params.anelastic_methods:
             melt_mode = 'YT2024 (direct melt effects)' if params.include_direct_melt_effect else 'YT2016 (default)'
             print(f"  xfit_premelt melt mode: {melt_mode}")
+        if params.solidus_H2O_melt_wt_pct > 0:
+            print(f"Solidus: {params.solidus_method}, wet "
+                  f"({params.solidus_H2O_melt_wt_pct:.3g} wt% H2O in melt, Katz 2003 depression)")
+        else:
+            print(f"Solidus: {params.solidus_method} (dry)")
         # Density info
         if params.density_model == 'constant':
             print(f"Density: constant {params.rho:.0f} kg/m³")
@@ -345,6 +354,7 @@ def generate_parameter_sweep(
             density_model=params.density_model,
             density_rho=params.rho,
             density_file=params.density_file,
+            H2O_melt_wt_pct=params.solidus_H2O_melt_wt_pct,
         )
         Tsolidus_arr = np.full(T_grid.shape, Tsolidus_K)
         
@@ -461,8 +471,10 @@ def generate_parameter_sweep(
             'gsmax': params.gs.max(),
             'gsref': 1e3,
         },
+        'solidus_method': params.solidus_method,
+        'solidus_H2O_melt_wt_pct': params.solidus_H2O_melt_wt_pct,
     }
-    
+
     return sweep
 
 
@@ -581,7 +593,10 @@ def _save_sweep_npz(sweep: Dict[str, Any], filename: str, verbose: bool = True) 
         'gs_params_gsref': np.array(sweep['gs_params']['gsref']),
         'anelastic_methods': np.array(list(sweep['Box'].keys())),
     }
-    
+    for key in ('solidus_method', 'solidus_H2O_melt_wt_pct'):
+        if key in sweep:
+            save_dict[key] = np.array(sweep[key])
+
     # Add Box data with method names as keys
     for method, data in sweep['Box'].items():
         save_dict[f'Box_{method}_meanVs'] = data['meanVs']
@@ -743,7 +758,12 @@ def _load_sweep_npz(filename: str) -> Dict[str, Any]:
             'gsref': float(data['gs_params_gsref']),
         },
     }
-    
+    # Solidus provenance (absent in older files)
+    if 'solidus_method' in data:
+        sweep['solidus_method'] = str(data['solidus_method'])
+    if 'solidus_H2O_melt_wt_pct' in data:
+        sweep['solidus_H2O_melt_wt_pct'] = float(data['solidus_H2O_melt_wt_pct'])
+
     # Reconstruct Box structure
     methods = list(data['anelastic_methods'])
     box = {}
@@ -755,9 +775,46 @@ def _load_sweep_npz(filename: str) -> Dict[str, Any]:
         eta_key = f'Box_{method}_meanEta'
         if eta_key in data:
             box[method]['meanEta'] = data[eta_key]
-    
+
     sweep['Box'] = box
     return sweep
+
+
+def _parse_solidus_water(sw_cfg) -> float:
+    """Resolve the ``solidus_water`` YAML block to wt% H2O in the melt.
+
+    Accepted forms (exactly one of)::
+
+        solidus_water:
+          bulk_H2O_ppm: 100      # wt ppm H2O in the bulk rock
+          D_H2O: 0.01            # bulk/melt partition coefficient (default 0.01)
+
+        solidus_water:
+          melt_H2O_wt_pct: 1.0   # wt% H2O in the melt, used directly
+
+    Missing or empty block -> 0 (dry solidus).
+    """
+    from .thermal import melt_water_from_bulk
+
+    if not sw_cfg:
+        return 0.0
+    if not isinstance(sw_cfg, dict):
+        raise ValueError(
+            "solidus_water must be a mapping with either 'bulk_H2O_ppm' "
+            "(+ optional 'D_H2O') or 'melt_H2O_wt_pct'."
+        )
+    has_bulk = 'bulk_H2O_ppm' in sw_cfg
+    has_melt = 'melt_H2O_wt_pct' in sw_cfg
+    if has_bulk and has_melt:
+        raise ValueError("solidus_water: give either 'bulk_H2O_ppm' or 'melt_H2O_wt_pct', not both.")
+    if has_melt:
+        return float(sw_cfg['melt_H2O_wt_pct'])
+    if has_bulk:
+        return float(melt_water_from_bulk(sw_cfg['bulk_H2O_ppm'], sw_cfg.get('D_H2O', 0.01)))
+    raise ValueError(
+        f"solidus_water: unrecognised keys {sorted(sw_cfg)}; expected "
+        "'bulk_H2O_ppm' (+ optional 'D_H2O') or 'melt_H2O_wt_pct'."
+    )
 
 
 def load_sweep_params_from_yaml(config_file: str) -> SweepParams:
@@ -806,7 +863,13 @@ def load_sweep_params_from_yaml(config_file: str) -> SweepParams:
       density_model: constant
       # density_file: /path/to/custom.csv  # required when density_model is 'custom'
       sig_MPa: 0.1  # differential stress in MPa
-      Ch2o: 0.0  # water content in ppm
+      Ch2o: 0.0  # water content in ppm (HK2003 flow law only)
+      # Optional wet solidus (Katz 2003 depression; affects xfit_premelt via
+      # T/Tsolidus).  Either bulk water + partition coefficient ...
+      solidus_water:
+        bulk_H2O_ppm: 100  # wt ppm H2O in bulk rock
+        D_H2O: 0.01        # bulk/melt partition coefficient
+      # ... or melt water directly:  solidus_water: {melt_H2O_wt_pct: 1.0}
       # Methods
       anelastic_methods:
         - eburgers_psp
@@ -923,7 +986,8 @@ def load_sweep_params_from_yaml(config_file: str) -> SweepParams:
     eburgers_method = cfg.get('eburgers_method', 'FastBurger')
     include_direct_melt_effect = cfg.get('include_direct_melt_effect', 0)
     solidus_method = cfg.get('solidus_method', 'hirschmann')
-    
+    solidus_H2O_melt_wt_pct = _parse_solidus_water(cfg.get('solidus_water'))
+
     # Parse elastic scaling options
     if 'elastic' in cfg:
         e_cfg = cfg['elastic']
@@ -984,6 +1048,7 @@ def load_sweep_params_from_yaml(config_file: str) -> SweepParams:
         pressure_scaling=pressure_scaling,
         reference_scaling=reference_scaling,
         solidus_method=solidus_method,
+        solidus_H2O_melt_wt_pct=solidus_H2O_melt_wt_pct,
         plot_lut=plot_lut,
         plot_lut_dir=plot_lut_dir,
         plot_lut_every_n=plot_lut_every_n,
