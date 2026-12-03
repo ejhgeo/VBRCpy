@@ -221,3 +221,25 @@ class TestGeotherm:
         assert len(T_C) == 2
         assert T_C[0] < T_C[1]  # temperature increases with depth
         assert 500 < T_C[0] < 1500
+
+    def test_kelvin_column_converted(self, tmp_path):
+        """A temperature_K column is converted to °C (C2K offset)."""
+        f = tmp_path / 'geo_K.csv'
+        f.write_text("# comment line\ndepth_km,temperature_K\n0,1273\n100,1573\n")
+        z, T_C = load_geotherm(str(f))
+        np.testing.assert_allclose(z, [0.0, 100.0])
+        np.testing.assert_allclose(T_C, [1000.0, 1300.0])
+        _, T_mid = load_geotherm(str(f), depth_km=np.array([50.0]))
+        np.testing.assert_allclose(T_mid, [1150.0])
+
+    def test_celsius_preferred_when_both(self, tmp_path):
+        f = tmp_path / 'geo_both.csv'
+        f.write_text("depth_km,temperature_K,temperature_C\n0,1610,1336.85\n100,1650,1376.85\n")
+        _, T_C = load_geotherm(str(f))
+        np.testing.assert_allclose(T_C, [1336.85, 1376.85])
+
+    def test_missing_temperature_column(self, tmp_path):
+        f = tmp_path / 'geo_bad.csv'
+        f.write_text("depth_km,T\n0,1000\n100,1300\n")
+        with pytest.raises(ValueError, match='temperature_K'):
+            load_geotherm(str(f))

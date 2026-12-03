@@ -110,6 +110,7 @@ phi_prior_type: uniform
 #     a reference geotherm at each depth)
 #   geotherm_file: built-in name ('sc2006' for Steinberger & Calderwood 2006
 #     continental geotherm) or path to a CSV with columns: depth_km, temperature_C
+#     (or temperature_K, converted to °C automatically)
 #   geotherm_std_C: standard deviation (°C) of the Gaussian prior (default 200.0)
 t_prior_type: uniform
 # t_prior_type: geotherm

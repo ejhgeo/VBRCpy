@@ -182,7 +182,9 @@ def load_geotherm(
     ----------
     name_or_file : str
         A built-in geotherm name (``'sc2006'``) or a path to a CSV file
-        with columns ``depth_km`` and ``temperature_C``.
+        with columns ``depth_km`` and ``temperature_C`` or
+        ``temperature_K``.  Kelvin is converted to °C; if both are present,
+        ``temperature_C`` is used.  Leading ``#`` comment lines are skipped.
     depth_km : array_like, optional
         Depths in km at which to interpolate.  When *None*, returns the
         raw profile from the file.
@@ -205,9 +207,23 @@ def load_geotherm(
             f"Built-in options: {valid}"
         )
 
-    data = np.genfromtxt(filepath, delimiter=',', names=True)
+    # Skip leading '#' lines so genfromtxt reads the column header, not a comment
+    with open(filepath) as f:
+        lines = [ln for ln in f if not ln.lstrip().startswith('#')]
+    data = np.genfromtxt(lines, delimiter=',', names=True)
+    cols = data.dtype.names
+    if 'depth_km' not in cols:
+        raise ValueError(f"Geotherm file {filepath} has no 'depth_km' column (found: {cols})")
     z_prof = data['depth_km']
-    t_prof = data['temperature_C']
+    if 'temperature_C' in cols:
+        t_prof = data['temperature_C']
+    elif 'temperature_K' in cols:
+        t_prof = data['temperature_K'] - C2K
+    else:
+        raise ValueError(
+            f"Geotherm file {filepath} needs a 'temperature_C' or 'temperature_K' "
+            f"column (found: {cols})"
+        )
 
     if depth_km is not None:
         depth_km = np.asarray(depth_km)

@@ -299,7 +299,7 @@ phi_prior_type: uniform
 # Temperature prior
 # t_prior_type: uniform (default, flat) or geotherm (Gaussian centred on a
 #   reference geotherm at each depth)
-# geotherm_file: sc2006  # built-in name or path to CSV (depth_km, temperature_C)
+# geotherm_file: sc2006  # built-in name or path to CSV (depth_km, temperature_C or temperature_K)
 # geotherm_std_C: 200.0  # Gaussian σ in °C (for geotherm mode)
 # t_prior_type: uniform
 
