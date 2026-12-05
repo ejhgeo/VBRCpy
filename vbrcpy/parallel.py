@@ -515,6 +515,27 @@ def run_locations_parallel(
             prior_list.append(prior_statevars)
             prior_no_melt_list.append(prior_no_melt)
 
+    # Temperature-dependent melt prior: couple φ to T/T_solidus, using the
+    # sweep solidus averaged over each depth range (built with a flat φ
+    # prior above, so only the φ | T part changes)
+    if melt_type == 'temperature_dependent':
+        from .prior import solidus_in_depth_range, temperature_dependent_melt_prior
+        from .vbr.params import C2K
+        tsol = [solidus_in_depth_range(sweep, k) for k in depth_keys_list]
+        prior_list = [
+            temperature_dependent_melt_prior(
+                p, sweep['T'], sweep['phi'], ts, melt_fraction_prior,
+            )
+            for p, ts in zip(prior_list, tsol)
+        ]
+        # Melt is allowed only above T_allow; say so, since an onset above
+        # the sweep's T range silently means zero melt everywhere
+        lo = melt_fraction_prior.tn_onset - melt_fraction_prior.tn_width
+        t_allow = np.array(tsol) * lo - C2K
+        print(f"     Melt prior (T-dependent): melt allowed above T/T_solidus = {lo:g} "
+              f"-> {t_allow.min():.0f}-{t_allow.max():.0f} °C over these depths "
+              f"(sweep T up to {np.max(sweep['T']):.0f} °C)")
+
     shared_data = {
         'precomputed_list': precomputed_list,
         'sweep_vectors': sweep_vectors,

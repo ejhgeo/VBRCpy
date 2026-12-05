@@ -358,3 +358,59 @@ class TestMethodParams:
         f = tmp_path / 'mp.npz'
         save_sweep(sweep, str(f), verbose=False)
         assert load_sweep(str(f))['method_params'] == clean
+
+
+class TestMeltEnhancement:
+    """melt_enhancement switches on the HK2003 small-melt effect (x_phi_c)."""
+
+    @staticmethod
+    def _params(**kw):
+        from vbrcpy.vbr.generate_sweep import SweepParams
+        return SweepParams(
+            T=np.array([1300.0, 1400.0]),
+            phi=np.array([0.0, 0.005, 0.01]),
+            gs=np.array([1000.0]),
+            z_min=100.0, z_max=150.0, n_z=2, n_freq=3,
+            anelastic_methods=['eburgers_psp', 'xfit_premelt'],
+            viscous_method={'eburgers_psp': 'HK2003', 'xfit_premelt': 'xfit_premelt'},
+            density_model='constant', rho=3300.0,
+            **kw,
+        )
+
+    def test_hk2003_drops_once_melt_is_present(self):
+        from vbrcpy.vbr.generate_sweep import generate_parameter_sweep
+        off = generate_parameter_sweep(self._params(), verbose=False)
+        on = generate_parameter_sweep(self._params(melt_enhancement=1), verbose=False)
+        eo = np.log10(off['Box']['eburgers_psp']['meanEta'])
+        en = np.log10(on['Box']['eburgers_psp']['meanEta'])
+        # Melt-free state becomes "truly melt-free" (stiffer); with melt the
+        # two agree, so on/off differ only at phi = 0
+        assert np.all(en[:, 0] > eo[:, 0] + 0.3)
+        np.testing.assert_allclose(en[:, 1:], eo[:, 1:], rtol=1e-10)
+        # Within the "on" sweep, any melt drops eta sharply
+        assert np.all(en[:, 0] - en[:, 1] > 0.3)
+        # xfit_premelt viscosity and Q are independent of this switch
+        for k in ('meanEta', 'meanQ', 'meanVs'):
+            np.testing.assert_array_equal(on['Box']['xfit_premelt'][k], off['Box']['xfit_premelt'][k])
+
+    def test_validation_and_yaml(self, tmp_path):
+        import yaml
+        from vbrcpy.vbr.generate_sweep import load_sweep_params_from_yaml
+        with pytest.raises(ValueError):
+            self._params(melt_enhancement=2)
+        cfg = tmp_path / 'c.yaml'
+        cfg.write_text(yaml.safe_dump({'sweep_generation': {'melt_enhancement': 1}}))
+        assert load_sweep_params_from_yaml(str(cfg)).melt_enhancement == 1
+
+    def test_npz_roundtrip_with_solidus(self, tmp_path):
+        from vbrcpy.vbr.generate_sweep import generate_parameter_sweep, save_sweep, load_sweep
+        from vbrcpy.vbr.thermal import calculate_solidus_K
+        sweep = generate_parameter_sweep(self._params(melt_enhancement=1), verbose=False)
+        f = tmp_path / 'me.npz'
+        save_sweep(sweep, str(f), verbose=False)
+        loaded = load_sweep(str(f))
+        assert loaded['melt_enhancement'] == 1
+        # Stored solidus matches the one the sweep computed at each depth
+        expect = [float(np.ravel(calculate_solidus_K(P, method='hirschmann', depth_km=z / 1e3))[0])
+                  for P, z in zip(sweep['P_GPa'], sweep['z'])]
+        np.testing.assert_allclose(loaded['Tsolidus_K'], expect)

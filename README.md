@@ -102,6 +102,10 @@ flat `ml_estimates_nc/*.nc` layout.
   `cammarano2003` (finite-strain mineral physics with depth-dependent mineralogy)
 - **Geotherm-based temperature prior**: Gaussian prior centered on a reference
   geotherm (e.g. Steinberger & Calderwood 2006 continental) with configurable σ, or flat uniform prior
+- **Melt priors**: uniform, zero-melt, depth cutoff (`piecewise_depth`), or
+  coupled to temperature (`temperature_dependent`: melt only where
+  T/T_solidus ≥ `phi_tn_onset`, using the sweep's solidus). Optional HK2003
+  small-melt enhancement (`melt_enhancement: 1` in the sweep config)
 - **Built-in 1D Earth models**: `prem`, `prem_nocrust`, `stw105`, `stw105_nocrust`
   usable as `vs_file`, `q_file`, `reference_model`, or `density_model`
 - **Run tagging**: `run_tag` organizes multiple inversion runs (different priors,

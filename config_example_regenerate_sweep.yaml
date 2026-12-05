@@ -178,6 +178,12 @@ sweep_generation:
   # --------------------------------------------------------------------------
   sig_MPa: 0.1             # differential stress [MPa]
   Ch2o: 0                  # water content [H/10^6 Si]; HK2003 flow law only (>= 50 -> wet constants)
+  # HK2003 small-melt enhancement (Holtzman 2016): 0 = off (default), 1 = on.
+  # When on, any melt (phi > ~1e-5) weakens HK2003 diffusion creep by x_phi_c = 5
+  # (dislocation 1, GBS 2.5) in addition to exp(25 phi); the phi = 0 state is
+  # correspondingly stiffer ("truly melt-free").  Also enters the eburgers_psp,
+  # andrade_psp and xfit_mxw Maxwell times.  No effect on xfit_premelt.
+  # melt_enhancement: 0
   eburgers_method: FastBurger  # or 'PointWise' (default: FastBurger)
 
   # --------------------------------------------------------------------------

@@ -101,9 +101,13 @@ gs_prior_std: 0.25
 #     - uniform: flat prior over sweep range (current behavior)
 #     - zero_melt: strongly suppress melt everywhere (narrow normal at phi=0)
 #     - piecewise_depth: uniform above onset_depth_km, zero-melt below
-#     - temperature_dependent: placeholder for future implementation
+#     - temperature_dependent: melt allowed only where T/T_solidus >= phi_tn_onset
+#       (T_solidus = the sweep's solidus); zero-melt below.  Optional linear ramp
+#       of width phi_tn_width below the onset.
 phi_prior_type: uniform
 # phi_onset_depth_km: 80.0  # only used with piecewise_depth
+# phi_tn_onset: 1.0         # only used with temperature_dependent (T/T_solidus, K/K)
+# phi_tn_width: 0.0         # only used with temperature_dependent (0 = sharp cutoff)
 
 # Temperature prior:
 #   t_prior_type: 'uniform' (default, flat) or 'geotherm' (Gaussian centred on

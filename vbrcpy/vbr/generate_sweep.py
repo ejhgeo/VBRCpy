@@ -20,7 +20,7 @@ import os
 
 from .core import VBR, StateVariables
 from .thermal import calculate_solidus_K, _load_earth_model
-from .params import C2K, Params_Anelastic, Params_Viscous
+from .params import C2K, Params_Anelastic, Params_Global, Params_Viscous
 
 
 def load_density_profile(model: str = 'prem',
@@ -121,6 +121,13 @@ class SweepParams:
     reference_scaling : str
         Elastic reference values: 'default' (STP olivine) or 'upper_mantle' 
         (Abers and Hacker 2016 pyrolitic upper mantle) (default: 'default')
+    melt_enhancement : int
+        HK2003 small-melt enhancement (Holtzman 2016; ``Params_Global``):
+        0 = off (default, VBRc default); 1 = on.  When on, HK2003 treats the
+        melt-free flow law as "nominally melt-free" and any melt (φ > ~1e-5)
+        raises the strain rate by x_phi_c (diff 5, disl 1, GBS 2.5) on top of
+        exp(alpha·φ).  The same switch enters the eburgers_psp, andrade_psp
+        and xfit_mxw Maxwell times; xfit_premelt is unaffected.
     method_params : dict
         Overrides for any per-method parameter defined in ``params.py``::
 
@@ -182,6 +189,9 @@ class SweepParams:
     # (0 = dry solidus).  Set via the 'solidus_water' YAML block.  Independent
     # of Ch2o, which only enters the HK2003 flow law.
     solidus_H2O_melt_wt_pct: float = 0.0
+    # HK2003 small-melt enhancement (Params_Global.melt_enhancement):
+    # 0 = off (VBRc default), 1 = on.  See the class docstring.
+    melt_enhancement: int = 0
     # Per-method parameter overrides applied to vbr.input before each depth
     # step: {'viscous'|'anelastic': {method: {param: value, ...}}}.  Nested
     # dicts (e.g. HK2003 'diff', eburgers 'bg_only') are merged key by key.
@@ -197,6 +207,9 @@ class SweepParams:
         # Validate viscous_method and method_params early (raise on bad input)
         resolve_viscous_methods(self.viscous_method, self.anelastic_methods)
         self.method_params = validate_method_params(self.method_params or {})
+        if self.melt_enhancement not in (0, 1):
+            raise ValueError(
+                f"melt_enhancement must be 0 or 1, got {self.melt_enhancement!r}")
         self.T = np.atleast_1d(self.T).astype(float)
         self.phi = np.atleast_1d(self.phi).astype(float)
         self.gs = np.atleast_1d(self.gs).astype(float)
@@ -293,6 +306,8 @@ def generate_parameter_sweep(
         if 'xfit_premelt' in params.anelastic_methods:
             melt_mode = 'YT2024 (direct melt effects)' if params.include_direct_melt_effect else 'YT2016 (default)'
             print(f"  xfit_premelt melt mode: {melt_mode}")
+        if params.melt_enhancement:
+            print("Melt enhancement: on (Holtzman 2016 small-melt effect, x_phi_c)")
         if params.solidus_H2O_melt_wt_pct > 0:
             print(f"Solidus: {params.solidus_method}, wet "
                   f"({params.solidus_H2O_melt_wt_pct:.3g} wt% H2O in melt, Katz 2003 depression)")
@@ -358,7 +373,9 @@ def generate_parameter_sweep(
     )
     
     T_K = T_grid + C2K  # Convert to Kelvin
-    
+    Tsolidus_by_depth = np.zeros(n_P)  # K, saved with the sweep
+    global_params = Params_Global(melt_enhancement=params.melt_enhancement)
+
     # Viscous method used for each anelastic method's stored viscosity
     visc_map = resolve_viscous_methods(params.viscous_method, params.anelastic_methods)
 
@@ -388,6 +405,7 @@ def generate_parameter_sweep(
             density_file=params.density_file,
             H2O_melt_wt_pct=params.solidus_H2O_melt_wt_pct,
         )
+        Tsolidus_by_depth[i_P] = float(np.ravel(Tsolidus_K)[0])
         Tsolidus_arr = np.full(T_grid.shape, Tsolidus_K)
         
         # Create state variables
@@ -423,6 +441,7 @@ def generate_parameter_sweep(
             elastic_methods=elastic_methods,
             anelastic_methods=params.anelastic_methods,
             viscous_methods=viscous_methods_list,
+            global_params=global_params,
         )
         
         # Set elastic scaling options (only relevant for anharmonic method)
@@ -449,8 +468,8 @@ def generate_parameter_sweep(
                 if method not in target:
                     if kind == 'anelastic' and method not in params.anelastic_methods:
                         continue
-                    target[method] = (Params_Viscous(method) if kind == 'viscous'
-                                      else Params_Anelastic(method))
+                    target[method] = (Params_Viscous(method, global_params) if kind == 'viscous'
+                                      else Params_Anelastic(method, global_params))
                 _deep_update(target[method], overrides)
         
         vbr.run()
@@ -513,6 +532,8 @@ def generate_parameter_sweep(
         },
         'solidus_method': params.solidus_method,
         'solidus_H2O_melt_wt_pct': params.solidus_H2O_melt_wt_pct,
+        'Tsolidus_K': Tsolidus_by_depth,
+        'melt_enhancement': params.melt_enhancement,
         'viscous_methods': visc_map,
         'method_params': params.method_params,
     }
@@ -635,7 +656,7 @@ def _save_sweep_npz(sweep: Dict[str, Any], filename: str, verbose: bool = True) 
         'gs_params_gsref': np.array(sweep['gs_params']['gsref']),
         'anelastic_methods': np.array(list(sweep['Box'].keys())),
     }
-    for key in ('solidus_method', 'solidus_H2O_melt_wt_pct'):
+    for key in ('solidus_method', 'solidus_H2O_melt_wt_pct', 'Tsolidus_K', 'melt_enhancement'):
         if key in sweep:
             save_dict[key] = np.array(sweep[key])
     if 'viscous_methods' in sweep:
@@ -815,6 +836,10 @@ def _load_sweep_npz(filename: str) -> Dict[str, Any]:
         sweep['solidus_method'] = str(data['solidus_method'])
     if 'solidus_H2O_melt_wt_pct' in data:
         sweep['solidus_H2O_melt_wt_pct'] = float(data['solidus_H2O_melt_wt_pct'])
+    if 'Tsolidus_K' in data:
+        sweep['Tsolidus_K'] = np.asarray(data['Tsolidus_K'], dtype=float)
+    if 'melt_enhancement' in data:
+        sweep['melt_enhancement'] = int(data['melt_enhancement'])
 
     # Reconstruct Box structure
     methods = list(data['anelastic_methods'])
@@ -1108,6 +1133,8 @@ def load_sweep_params_from_yaml(config_file: str) -> SweepParams:
         bulk_H2O_ppm: 100  # wt ppm H2O in bulk rock
         D_H2O: 0.01        # bulk/melt partition coefficient
       # ... or melt water directly:  solidus_water: {melt_H2O_wt_pct: 1.0}
+      # HK2003 small-melt enhancement (Holtzman 2016): 0 = off (default), 1 = on
+      melt_enhancement: 0
       # Methods
       anelastic_methods:
         - eburgers_psp
@@ -1229,6 +1256,7 @@ def load_sweep_params_from_yaml(config_file: str) -> SweepParams:
     include_direct_melt_effect = cfg.get('include_direct_melt_effect', 0)
     solidus_method = cfg.get('solidus_method', 'hirschmann')
     solidus_H2O_melt_wt_pct = _parse_solidus_water(cfg.get('solidus_water'))
+    melt_enhancement = int(cfg.get('melt_enhancement', 0))
     method_params = cfg.get('method_params') or {}
 
     # Parse elastic scaling options
@@ -1292,6 +1320,7 @@ def load_sweep_params_from_yaml(config_file: str) -> SweepParams:
         reference_scaling=reference_scaling,
         solidus_method=solidus_method,
         solidus_H2O_melt_wt_pct=solidus_H2O_melt_wt_pct,
+        melt_enhancement=melt_enhancement,
         method_params=method_params,
         plot_lut=plot_lut,
         plot_lut_dir=plot_lut_dir,

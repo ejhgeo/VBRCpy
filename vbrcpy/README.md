@@ -292,8 +292,10 @@ anelastic_methods:
 gs_prior_type: log_uniform
 
 # Melt fraction prior
-# phi_prior_type: uniform, zero_melt, or piecewise_depth
+# phi_prior_type: uniform, zero_melt, piecewise_depth, or temperature_dependent
 # phi_onset_depth_km: 80.0  # for piecewise_depth: depth below which melt is suppressed
+# phi_tn_onset: 1.0         # for temperature_dependent: T/T_solidus at which melt is allowed
+# phi_tn_width: 0.0         # for temperature_dependent: ramp width below phi_tn_onset
 phi_prior_type: uniform
 
 # Temperature prior
@@ -636,6 +638,34 @@ sweep_generation:
   change Q and Vs too. eburgers_psp and andrade_psp Q use their own anelastic
   `E`/`Vstar`, so HK2003 overrides only change the stored viscosity.
 
+### Melt effects on viscosity
+
+How melt changes viscosity depends on the flow law:
+
+- **xfit_premelt**: melt has no effect below T/T_solidus = `T_eta` (0.94).
+  Between `T_eta` and 1 viscosity drops with T only (premelting). At and above
+  the solidus it falls by exp(−`alpha`·φ)/`gamma`/`B` (`alpha` = 30).
+- **HK2003**: exp(25·φ) weakening of diffusion creep at any temperature
+  (about −0.1 log₁₀ per 1 % melt). The Holtzman (2016) small-melt step is off
+  by default and switched on with the sweep key `melt_enhancement: 1`. Then
+  any melt (φ > ~1e-5) weakens diffusion creep by `x_phi_c` = 5 (dislocation 1,
+  GBS 2.5), and φ = 0 is treated as "truly melt-free", so it is stiffer than
+  with the switch off (by about 0.7 log₁₀ for diffusion-dominated creep). The
+  same switch enters the eburgers_psp, andrade_psp and xfit_mxw Maxwell times,
+  so it also changes their Q and Vs. It has no effect on xfit_premelt and is
+  saved in the sweep `.npz` (`melt_enhancement`).
+
+```yaml
+sweep_generation:
+  melt_enhancement: 1     # HK2003 small-melt effect on (default 0)
+```
+
+With `include_direct_melt_effect: 1`, melt lowers xfit_premelt Vs much more
+than it lowers viscosity below the solidus. A flat melt prior then lets the
+inversion explain slow Vs with "cool + melt" rather than "hot", which keeps η
+high and laterally smooth. Use `phi_prior_type: temperature_dependent` (or
+`piecewise_depth`) to remove sub-solidus melt states; see Melt Fraction Priors.
+
 ### Solidus Calculations
 
 Configurable via `solidus_method` in the sweep config:
@@ -719,13 +749,34 @@ Configurable via `phi_prior_type` and related fields:
 - `piecewise_depth`: Uniform prior above `phi_onset_depth_km`, zero-melt below.
   Use this when melt is physically expected only above a certain depth (e.g.,
   the solidus crossing depth)
-- `temperature_dependent`: Placeholder for future T-aware prior (not yet implemented)
+- `temperature_dependent`: Couples melt to temperature. At each temperature
+  node, melt is allowed (flat over φ) where T/T_solidus ≥ `phi_tn_onset` and
+  suppressed (zero-melt) below it, with an optional linear ramp of width
+  `phi_tn_width` below the onset. T_solidus is the sweep's own solidus
+  (`solidus_method` + `solidus_water`, averaged over each depth range), so
+  this removes sweep states that combine melt with temperatures far below
+  the solidus. The T and grain-size priors are unchanged.
 
 Example YAML:
 ```yaml
 phi_prior_type: piecewise_depth
 phi_onset_depth_km: 80.0    # melt allowed above 80 km, suppressed below
+
+# or, coupled to temperature:
+phi_prior_type: temperature_dependent
+phi_tn_onset: 1.0           # melt only at / above the solidus (T/T_solidus, K/K)
+phi_tn_width: 0.0           # optional ramp: allowed fraction rises from 0 at
+                            # (onset - width) to 1 at onset
 ```
+
+The solidus is read from the sweep (`Tsolidus_K`, saved by vbrcpy since this
+option was added). Older vbrcpy sweeps fall back to recomputing it from the
+saved `solidus_method` and `solidus_H2O_melt_wt_pct`; MATLAB sweeps have
+neither and raise an error. The parallel run prints the temperature above
+which melt is allowed at each depth. Pick `phi_tn_onset` with your solidus in
+mind: with the high `yk2001` solidus, T/T_solidus in the upper mantle is
+typically 0.7–0.8, so `phi_tn_onset: 1.0` amounts to `zero_melt`. The run tag
+is `phiTD<onset>` (plus `w<width>` when a ramp is used).
 
 ## Temperature Priors
 

@@ -14,6 +14,7 @@ from typing import Dict, Any, Tuple, Optional
 
 from .prior import GrainSizePrior, MeltFractionPrior, TemperaturePrior
 from .prior import apply_melt_fraction_prior, apply_temperature_prior
+from .prior import solidus_in_depth_range, temperature_dependent_melt_prior
 from .data_processing import (
     Location,
     process_seismic_models,
@@ -334,6 +335,12 @@ def fit_seismic_observations(
     
     # Calculate prior probabilities
     prior_statevars, _ = prior_model_probs(params, sweep['state_names'])
+    if (melt_fraction_prior is not None
+            and melt_fraction_prior.phi_prior_type == 'temperature_dependent'):
+        prior_statevars = temperature_dependent_melt_prior(
+            prior_statevars, sweep['T'], sweep['phi'],
+            solidus_in_depth_range(sweep, (location.z_min, location.z_max)), melt_fraction_prior,
+        )
     
     # Restore grain size units
     if gs_lognormal:
@@ -518,6 +525,12 @@ def fit_preloaded_observations(
     
     # Calculate prior probabilities
     prior_statevars, _ = prior_model_probs(params, sweep['state_names'])
+    if (melt_fraction_prior is not None
+            and melt_fraction_prior.phi_prior_type == 'temperature_dependent'):
+        prior_statevars = temperature_dependent_melt_prior(
+            prior_statevars, sweep['T'], sweep['phi'],
+            solidus_in_depth_range(sweep, (z_min, z_max)), melt_fraction_prior,
+        )
     
     # Restore grain size units
     if gs_lognormal:

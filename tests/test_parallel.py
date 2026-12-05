@@ -195,3 +195,74 @@ class TestStreamingMultiMethod:
         assert not np.allclose(eta['eburgers_psp'], eta['xfit_premelt'])
         with pytest.raises(ValueError):
             load_from_netcdf(nc_dir, ['log10_eta_mean'])
+
+
+class TestTemperatureDependentMeltPrior:
+    """phi_prior_type 'temperature_dependent' in the parallel and sequential paths."""
+
+    def test_parallel_matches_sequential_and_suppresses_melt(self, tiny_sweep):
+        from vbrcpy.fitting import fit_preloaded_observations, extract_ml_estimates
+
+        locations = [(35.0, -120.0), (36.0, -119.0)]
+        names = ['loc1', 'loc2']
+        z_ranges = [Z_RANGE, Z_RANGE]
+        seismic_data = SeismicModelData(
+            locations=locations, names=names, z_ranges=z_ranges,
+            depths=np.array([112.5, 112.5]),
+            Vs=np.array([4.3, 4.2]), Vs_error=np.array([0.05, 0.05]),
+            Q=np.array([80.0, 75.0]), Q_error=np.array([10.0, 10.0]),
+        )
+        gs_prior = GrainSizePrior(gs_pdf_type='uniform_log')
+        config = InversionConfig(save_ml_csv=False, default_vs_error=0.05,
+                                 default_q_error=10.0, q_error_mode='absolute')
+        # tiny_sweep spans T/T_solidus ~0.82-1.04 over this depth range; with
+        # tn_onset = 1.1 no grid node may carry melt
+        td = MeltFractionPrior(phi_prior_type='temperature_dependent', tn_onset=1.1)
+
+        common = dict(locations=locations, names=names, z_ranges=z_ranges,
+                      seismic_model_data=seismic_data, sweep=tiny_sweep,
+                      anelastic_method=METHOD, grain_size_prior=gs_prior, config=config,
+                      use_vs=True, use_q=True, temperature_prior=None,
+                      lightweight_results=True)
+        seq = run_locations_parallel(n_workers=1, melt_fraction_prior=td, **common)
+        par = run_locations_parallel(n_workers=2, melt_fraction_prior=td, **common)
+        uni = run_locations_parallel(
+            n_workers=1, melt_fraction_prior=MeltFractionPrior(phi_prior_type='uniform'), **common)
+
+        for i in range(2):
+            for k in ('T', 'phi', 'gs'):
+                np.testing.assert_allclose(seq[i]['ml_est'][k]['mean'], par[i]['ml_est'][k]['mean'],
+                                           rtol=1e-12)
+            assert seq[i]['ml_est']['phi']['mean'] < 1e-4
+            assert uni[i]['ml_est']['phi']['mean'] > seq[i]['ml_est']['phi']['mean']
+
+        # tn_onset = 1: only the T node above the solidus may carry melt
+        from vbrcpy.prior import solidus_in_depth_range
+        from vbrcpy.parallel import precompute_prior
+        prior, _ = precompute_prior(tiny_sweep, gs_prior)
+        from vbrcpy.prior import temperature_dependent_melt_prior
+        td1 = MeltFractionPrior(phi_prior_type='temperature_dependent', tn_onset=1.0)
+        Tsol = solidus_in_depth_range(tiny_sweep, Z_RANGE)
+        p1 = temperature_dependent_melt_prior(prior, tiny_sweep['T'], tiny_sweep['phi'], Tsol, td1)
+        melt_ok = (tiny_sweep['T'] + 273.0) / Tsol >= 1.0
+        assert melt_ok.any() and not melt_ok.all()
+        # p(phi>0 | T) relative to p(phi=0 | T): ~0 below the onset, 1 above
+        ratio = p1[:, 1:, :] / p1[:, :1, :]
+        assert np.all(ratio[~melt_ok] < 1e-5)
+        np.testing.assert_allclose(ratio[melt_ok], 1.0)
+
+        # fit_preloaded_observations (non-parallel code path) agrees
+        import copy
+        post, sw = fit_preloaded_observations(
+            4.3, 0.05, 80.0, 10.0, Z_RANGE, METHOD, gs_prior,
+            sweep=copy.deepcopy(tiny_sweep), melt_fraction_prior=td)
+        ml = extract_ml_estimates(post, sw, METHOD)
+        for k in ('T', 'phi', 'gs'):
+            np.testing.assert_allclose(ml[k]['mean'], seq[0]['ml_est'][k]['mean'], rtol=1e-10)
+
+    def test_run_tag(self):
+        cfg = InversionConfig(phi_prior_type='temperature_dependent', phi_tn_onset=0.94)
+        assert 'phiTD0.94' in cfg._auto_run_tag()
+        cfg = InversionConfig(phi_prior_type='temperature_dependent',
+                              phi_tn_onset=1.0, phi_tn_width=0.05)
+        assert 'phiTD1w0.05' in cfg._auto_run_tag()

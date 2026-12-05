@@ -17,6 +17,9 @@ from vbrcpy.prior import (
     MeltFractionPrior,
     TemperaturePrior,
     GrainSizePrior,
+    solidus_in_depth_range,
+    sweep_solidus_K,
+    temperature_dependent_melt_prior,
 )
 
 pytestmark = pytest.mark.fast
@@ -196,6 +199,97 @@ class TestApplyMeltFractionPrior:
         assert params['phi_pdf_type'] == 'normal'
         assert params['phi_mean'] == 0.0
 
+
+
+class TestTemperatureDependentMeltPrior:
+    """Melt allowed only near/above the solidus (T/T_solidus >= tn_onset)."""
+
+    T = np.array([1000.0, 1300.0, 1500.0, 1700.0])   # °C
+    phi = np.array([0.0, 0.005, 0.01, 0.02])
+    gs = np.array([1000.0, 3000.0])
+    Tsol_K = 1500.0 + 273.0                          # Tn = 0.72, 0.89, 1.0, 1.11
+
+    def _flat_phi_prior(self):
+        p = make_param_grid(['T', 'phi', 'gs'], {'T': self.T, 'phi': self.phi, 'gs': self.gs})
+        p['T_pdf_type'] = 'normal'
+        p['T_mean'] = 1400.0
+        p['T_std'] = 200.0
+        prior, _ = prior_model_probs(p, ['T', 'phi', 'gs'])
+        return prior
+
+    @staticmethod
+    def _cond(prior):
+        """p(phi | T) at the first grain size."""
+        c = prior[:, :, 0]
+        return c / c.sum(axis=1, keepdims=True)
+
+    def test_apply_is_noop(self):
+        """apply_melt_fraction_prior leaves phi flat; coupling happens later."""
+        params = {}
+        apply_melt_fraction_prior(params, MeltFractionPrior('temperature_dependent'), depth_km=100.0)
+        assert 'phi_pdf_type' not in params
+
+    def test_sharp_cutoff(self):
+        prior = self._flat_phi_prior()
+        out = temperature_dependent_melt_prior(
+            prior, self.T, self.phi, self.Tsol_K, MeltFractionPrior('temperature_dependent'))
+        cond = self._cond(out)
+        # Below the solidus: weight at phi = 0 (same narrow zero-melt
+        # Gaussian as phi_prior_type 'zero_melt', sigma = 0.001)
+        np.testing.assert_allclose(cond[:2, 0], 1.0, atol=1e-5)
+        np.testing.assert_allclose(cond[:2, 1:], 0.0, atol=1e-5)
+        # At / above the solidus: uniform over phi
+        np.testing.assert_allclose(cond[2:], 0.25)
+
+    def test_t_and_gs_marginals_preserved(self):
+        prior = self._flat_phi_prior()
+        out = temperature_dependent_melt_prior(
+            prior, self.T, self.phi, self.Tsol_K,
+            MeltFractionPrior('temperature_dependent', tn_onset=0.94, tn_width=0.1))
+        np.testing.assert_allclose(out.sum(axis=1), prior.sum(axis=1), rtol=1e-12)
+
+    def test_ramp(self):
+        prior = self._flat_phi_prior()
+        mp = MeltFractionPrior('temperature_dependent', tn_onset=0.94, tn_width=0.1)
+        cond = self._cond(temperature_dependent_melt_prior(prior, self.T, self.phi, self.Tsol_K, mp))
+        Tn = (self.T[1] + 273.0) / self.Tsol_K
+        f = (Tn - 0.84) / 0.1
+        np.testing.assert_allclose(cond[1, 1:], f * 0.25, atol=1e-5)
+        np.testing.assert_allclose(cond[0, 0], 1.0, atol=1e-5)   # Tn 0.72 < 0.84: no melt
+
+    def test_lower_onset_allows_subsolidus_melt(self):
+        prior = self._flat_phi_prior()
+        cond = self._cond(temperature_dependent_melt_prior(
+            prior, self.T, self.phi, self.Tsol_K,
+            MeltFractionPrior('temperature_dependent', tn_onset=0.85)))
+        np.testing.assert_allclose(cond[1], 0.25)          # Tn 0.89 >= 0.85
+        np.testing.assert_allclose(cond[0, 0], 1.0, atol=1e-5)
+
+    def test_invalid_params(self):
+        with pytest.raises(ValueError):
+            MeltFractionPrior('temperature_dependent', tn_onset=0.0)
+        with pytest.raises(ValueError):
+            MeltFractionPrior('temperature_dependent', tn_width=-0.1)
+
+    def test_sweep_solidus(self):
+        """Stored Tsolidus_K is used; otherwise recomputed from the metadata."""
+        from vbrcpy.vbr.thermal import calculate_solidus_K
+        z = np.array([100e3, 150e3, 200e3])
+        P = np.array([3.2, 4.9, 6.6])
+        stored = {'z': z, 'P_GPa': P, 'Tsolidus_K': np.array([1800.0, 1900.0, 2000.0])}
+        np.testing.assert_allclose(sweep_solidus_K(stored), [1800.0, 1900.0, 2000.0])
+        assert solidus_in_depth_range(stored, (120.0, 210.0)) == pytest.approx(1950.0)
+
+        meta = {'z': z, 'P_GPa': P, 'solidus_method': 'katz', 'solidus_H2O_melt_wt_pct': 1.0}
+        expect = [float(np.ravel(calculate_solidus_K(p, method='katz', depth_km=zz / 1e3,
+                                                     H2O_melt_wt_pct=1.0))[0])
+                  for p, zz in zip(P, z)]
+        np.testing.assert_allclose(sweep_solidus_K(meta), expect)
+
+        with pytest.raises(ValueError):
+            sweep_solidus_K({'z': z, 'P_GPa': P})
+        with pytest.raises(ValueError):
+            solidus_in_depth_range(stored, (300.0, 400.0))
 
 class TestApplyTemperaturePrior:
     def test_uniform_is_noop(self):

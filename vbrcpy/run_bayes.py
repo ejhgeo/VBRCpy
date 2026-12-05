@@ -144,10 +144,15 @@ class InversionConfig:
     # Melt fraction prior configuration
     # phi_prior_type: 'uniform' (flat), 'zero_melt' (suppress all melt),
     #   'piecewise_depth' (uniform above onset, zero below),
-    #   'temperature_dependent' (placeholder for future T-aware prior)
+    #   'temperature_dependent' (uniform where T/T_solidus >= phi_tn_onset,
+    #   zero below; T_solidus is the sweep's solidus)
     phi_prior_type: str = 'uniform'
     # For piecewise_depth: depth (km) below which melt is suppressed
     phi_onset_depth_km: float = 80.0
+    # For temperature_dependent: T/T_solidus (K/K) at which melt is allowed,
+    # and the width of a linear ramp below it (0 = sharp cutoff)
+    phi_tn_onset: float = 1.0
+    phi_tn_width: float = 0.0
     
     # Temperature prior configuration
     # t_prior_type: 'uniform' (flat, original behaviour) or 'geotherm'
@@ -229,6 +234,11 @@ class InversionConfig:
             parts.append(f'phiPD{self.phi_onset_depth_km:g}')
         elif self.phi_prior_type == 'zero_melt':
             parts.append('phiZM')
+        elif self.phi_prior_type == 'temperature_dependent':
+            tag = f'phiTD{self.phi_tn_onset:g}'
+            if self.phi_tn_width > 0:
+                tag += f'w{self.phi_tn_width:g}'
+            parts.append(tag)
         else:
             parts.append(f'phi{self.phi_prior_type}')
         # Observation types
@@ -497,7 +507,11 @@ def get_melt_fraction_prior(config: 'InversionConfig') -> MeltFractionPrior:
             onset_depth_km=config.phi_onset_depth_km,
         )
     elif ptype == 'temperature_dependent':
-        return MeltFractionPrior(phi_prior_type='temperature_dependent')
+        return MeltFractionPrior(
+            phi_prior_type='temperature_dependent',
+            tn_onset=config.phi_tn_onset,
+            tn_width=config.phi_tn_width,
+        )
     else:
         print(f"Warning: unknown phi_prior_type '{ptype}', using uniform")
         return MeltFractionPrior(phi_prior_type='uniform')
@@ -1519,6 +1533,14 @@ Examples:
         help='Onset depth (km) for piecewise_depth melt prior (default: 80.0)'
     )
     parser.add_argument(
+        '--phi-tn-onset', type=float, default=None,
+        help='T/T_solidus at which melt is allowed, for temperature_dependent (default: 1.0)'
+    )
+    parser.add_argument(
+        '--phi-tn-width', type=float, default=None,
+        help='Width of the linear T/T_solidus ramp below phi_tn_onset (default: 0 = sharp)'
+    )
+    parser.add_argument(
         '--output-dir', type=str, default=None,
         help='Output directory for plots'
     )
@@ -1670,6 +1692,10 @@ Examples:
         config.phi_prior_type = args.phi_prior_type
     if args.phi_onset_depth is not None:
         config.phi_onset_depth_km = args.phi_onset_depth
+    if args.phi_tn_onset is not None:
+        config.phi_tn_onset = args.phi_tn_onset
+    if args.phi_tn_width is not None:
+        config.phi_tn_width = args.phi_tn_width
     if args.output_dir is not None:
         config.output_dir = args.output_dir
     if args.no_plots:
