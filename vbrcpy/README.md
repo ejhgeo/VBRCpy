@@ -83,6 +83,9 @@ python -m vbrcpy --obs-types Q --output-dir plots/
 # Use a single anelastic method
 python -m vbrcpy --anelastic-methods xfit_premelt
 
+# Melt prior: suppress melt below T/T_solidus = 0.94 (sweep solidus)
+python -m vbrcpy --config my_config.yaml --phi-prior-type temperature_dependent --phi-tn-onset 0.94
+
 # Use multiple specific anelastic methods
 python -m vbrcpy --anelastic-methods xfit_premelt,eburgers_psp
 
@@ -522,7 +525,6 @@ The package supports multiple file formats for parameter sweeps:
 |--------|-----------|-------------|-----------|
 | MATLAB | `.mat` | Compatible with MATLAB and original code | Largest |
 | NumPy | `.npz` | Compressed NumPy archive, Python-native | ~4x smaller |
-| Pickle | `.pkl` | Python pickle format | Similar to .npz |
 
 **Saving in different formats:**
 ```python
@@ -531,13 +533,14 @@ from vbrcpy.vbr.generate_sweep import save_sweep, load_sweep
 # Save to different formats (format determined by extension)
 save_sweep(sweep, 'sweep.mat')   # MATLAB format
 save_sweep(sweep, 'sweep.npz')   # NumPy format (recommended for Python)
-save_sweep(sweep, 'sweep.pkl')   # Pickle format
 
 # Load from any format
 sweep = load_sweep('sweep.npz')
 ```
 
 **Recommended format:** Use `.npz` for Python-only workflows (smaller files, faster loading).
+Pickle (`.pkl`) sweeps are no longer supported (arbitrary-code-execution risk);
+loading one raises an error asking you to regenerate it as `.npz`.
 Use `.mat` if you need compatibility with MATLAB or existing code.
 
 ### Using the VBR Calculator Directly
@@ -792,8 +795,9 @@ Built-in geotherms:
 - `sc2006`: Steinberger & Calderwood (2006) continental geotherm (0–3000 km)
 
 A custom geotherm can be supplied as a CSV file with columns `depth_km` and
-`temperature_C`.  Values are linearly interpolated to the midpoint of each
-depth range.
+`temperature_C` or `temperature_K` (Kelvin is converted to °C; if both are
+present, `temperature_C` is used). Leading `#` comment lines are skipped.
+Values are linearly interpolated to the midpoint of each depth range.
 
 Example YAML:
 ```yaml
@@ -815,4 +819,5 @@ relevant papers describing the anelastic methods used.
 
 ## License
 
-MIT License. See [LICENSE](LICENSE) for details.
+Apache License 2.0. Copyright (c) 2026 California Institute of Technology
+(Caltech). See [LICENSE](../LICENSE) for details.

@@ -212,4 +212,5 @@ relevant papers describing the methods used.
 
 ## License
 
-MIT License. See [LICENSE](LICENSE) for details.
+Apache License 2.0. Copyright (c) 2026 California Institute of Technology
+(Caltech). See [LICENSE](LICENSE) for details.
